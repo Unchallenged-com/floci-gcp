@@ -601,6 +601,20 @@ client, replacing any the client sent (nginx's `proxy_set_header X-Forwarded-For
 [TLS](../configuration/advanced/tls.md) enabled, connections reach Quarkus through floci-gcp's TLS proxy, so the
 peer is the loopback address.
 
+### Protecting audit logs
+
+- Only the emulator's audit recorder writes to `cloudaudit.googleapis.com` logs: an `entries.write` or
+  `WriteLogEntries` naming one fails with `INVALID_ARGUMENT`.
+- `DeleteLog` "Deletes all the log entries in a log for the global _Default Log Bucket"
+  ([logs.delete](https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/projects.logs/delete)); the logs the
+  `_Required` sink routes (`cloudaudit.googleapis.com/activity`, `system_event`, `access_transparency`, and their
+  `externalaudit.googleapis.com` twins) cannot be deleted and fail with `INVALID_ARGUMENT`. Data Access logs can.
+- In `enforce` mode, evaluated callers need `logging.logEntries.create` (write), `logging.logs.list` and
+  `logging.logs.delete` on the project, from `roles/logging.logWriter`, `roles/logging.viewer`,
+  `roles/logging.privateLogViewer` and `roles/logging.admin`
+  ([Logging roles](https://docs.cloud.google.com/iam/docs/roles-permissions/logging)); these methods outside a project
+  fail closed for evaluated callers. `ListLogEntries` is checked as [Entry listing IAM](#entry-listing-iam) describes.
+
 ### Data Access
 
 Data Access entries go to `{parent}/logs/cloudaudit.googleapis.com%2Fdata_access`, only when the

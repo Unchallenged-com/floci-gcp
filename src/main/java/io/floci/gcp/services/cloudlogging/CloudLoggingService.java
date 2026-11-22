@@ -25,6 +25,8 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -50,6 +52,11 @@ public class CloudLoggingService {
             Pattern.compile("(?:projects|organizations|folders|billingAccounts)/[^/]+");
     private static final Pattern VIEW = Pattern.compile(CONTAINER.pattern()
             + "/locations/[^/]+/buckets/[^/]+/views/[^/]+");
+    // The _Required sink's inclusion filter (https://docs.cloud.google.com/logging/docs/routing/overview).
+    private static final Set<String> REQUIRED_LOG_IDS = Set.of("cloudaudit.googleapis.com/activity",
+            "externalaudit.googleapis.com/activity", "cloudaudit.googleapis.com/system_event",
+            "externalaudit.googleapis.com/system_event", "cloudaudit.googleapis.com/access_transparency",
+            "externalaudit.googleapis.com/access_transparency");
 
     private final StorageBackend<String, StoredLogEntry> entryStore;
     private final AtomicLong sequence = new AtomicLong(0);
@@ -123,6 +130,17 @@ public class CloudLoggingService {
     public void writeLogEntries(String defaultLogName, String defaultResourceType,
             Map<String, String> defaultResourceLabels, Map<String, String> defaultLabels,
             List<StoredLogEntry> entries, boolean dryRun) {
+        write(defaultLogName, defaultResourceType, defaultResourceLabels, defaultLabels, entries, dryRun, false);
+    }
+
+    /** Writes the audit recorder's own entries, the only writer of {@code cloudaudit.googleapis.com} logs. */
+    void writeAuditEntries(List<StoredLogEntry> entries) {
+        write(null, null, null, null, entries, false, true);
+    }
+
+    private void write(String defaultLogName, String defaultResourceType,
+            Map<String, String> defaultResourceLabels, Map<String, String> defaultLabels,
+            List<StoredLogEntry> entries, boolean dryRun, boolean audit) {
         if (entries.isEmpty()) {
             throw GcpException.invalidArgument("WriteLogEntries requires at least one entry");
         }
@@ -133,6 +151,9 @@ public class CloudLoggingService {
                         "Log entry is missing a log_name and no default log_name was provided");
             }
             entry.setLogName(canonical(logName));
+            if (!audit && isAuditLog(logName)) {
+                throw GcpException.invalidArgument("Log entries cannot be written to the audit log " + logName);
+            }
 
             if (entry.getResourceType() == null) {
                 entry.setResourceType(defaultResourceType != null ? defaultResourceType : "global");
@@ -320,6 +341,28 @@ public class CloudLoggingService {
         }
     }
 
+    /** The audit logs Cloud Audit Logs writes, named {@code {parent}/logs/cloudaudit.googleapis.com%2F{type}}. */
+    static boolean isAuditLog(String logName) {
+        return logId(logName).startsWith("cloudaudit.googleapis.com/");
+    }
+
+    /**
+     * The decoded log ID of a log name, such as {@code cloudaudit.googleapis.com/activity}, or empty when it has none
+     * or does not decode; URL encoding keeps a literal plus sign, which {@link URLDecoder} would read as a space.
+     */
+    static String logId(String logName) {
+        int marker = logName.indexOf("/logs/");
+        if (marker < 0) {
+            return "";
+        }
+        try {
+            return URLDecoder.decode(logName.substring(marker + "/logs/".length()).replace("+", "%2B"),
+                    StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException malformed) {
+            return "";
+        }
+    }
+
     public List<String> listLogs(String parent) {
         String prefix = parent + "/logs/";
         return entryStore.scan(k -> true).stream()
@@ -331,6 +374,11 @@ public class CloudLoggingService {
     }
 
     public void deleteLog(String logName) {
+        if (logName != null && REQUIRED_LOG_IDS.contains(logId(logName))) {
+            // logs.delete "Deletes all the log entries in a log for the global _Default Log Bucket"; these logs
+            // are routed to the _Required bucket, whose entries cannot be deleted.
+            throw GcpException.invalidArgument("Log entries in the _Required bucket cannot be deleted: " + logName);
+        }
         List<StoredLogEntry> entries = entryStore.scan(k -> true).stream()
                 .filter(e -> logName.equals(e.getLogName()))
                 .collect(Collectors.toList());

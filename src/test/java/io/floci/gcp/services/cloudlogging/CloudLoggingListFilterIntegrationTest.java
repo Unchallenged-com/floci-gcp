@@ -49,7 +49,7 @@ class CloudLoggingListFilterIntegrationTest {
         logging = LoggingServiceV2Grpc.newBlockingStub(channel).withDeadlineAfter(10, TimeUnit.SECONDS);
         String id = UUID.randomUUID().toString();
         logId = "app-" + id;
-        auditLogId = "cloudaudit.googleapis.com/activity-" + id;
+        auditLogId = "audit-filter/activity-" + id;
     }
 
     @AfterEach

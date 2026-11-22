@@ -215,7 +215,7 @@ public class AuditLogRecorder implements AuditTrail {
     /** Writes the call's entry. Never fails the call. */
     private void complete(Call call, int code, String message) {
         try {
-            logging.get().writeLogEntries(null, null, null, null, List.of(entry(call, code, message)), false);
+            logging.get().writeAuditEntries(List.of(entry(call, code, message)));
         } catch (RuntimeException e) {
             LOG.warnf(e, "Failed to write the audit entry for %s on %s",
                     call.method().methodName(), call.method().resourceName());

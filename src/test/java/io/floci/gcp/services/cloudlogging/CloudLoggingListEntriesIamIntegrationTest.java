@@ -3,6 +3,7 @@ package io.floci.gcp.services.cloudlogging;
 import com.google.logging.v2.ListLogEntriesRequest;
 import com.google.logging.v2.LogEntry;
 import com.google.logging.v2.LoggingServiceV2Grpc;
+import io.floci.gcp.services.cloudlogging.model.StoredLogEntry;
 import io.floci.gcp.services.credentials.CredentialTokenService;
 import io.floci.gcp.testing.IamEnforceProfile;
 import io.grpc.ManagedChannel;
@@ -38,6 +39,8 @@ class CloudLoggingListEntriesIamIntegrationTest {
 
     @Inject
     CredentialTokenService tokens;
+    @Inject
+    CloudLoggingService logging;
     @TestHTTPResource
     URI endpoint;
 
@@ -103,7 +106,7 @@ class CloudLoggingListEntriesIamIntegrationTest {
         String reader = "decoder@" + project + ".iam.gserviceaccount.com";
         String token = token(reader);
         String lowerCase = "projects/" + project + "/logs/cloudaudit.googleapis.com%2fdata_access";
-        write(project, "cloudaudit.googleapis.com%2fdata_access", "written by a client");
+        writeAudit(project, "cloudaudit.googleapis.com%2fdata_access", "written by the recorder");
         write(project, "app", "started");
 
         bind(project, "roles/logging.viewer", reader);
@@ -126,7 +129,7 @@ class CloudLoggingListEntriesIamIntegrationTest {
         String reader = "basic@" + project + ".iam.gserviceaccount.com";
         String token = token(reader);
         String dataAccess = "projects/" + project + "/logs/" + DATA_ACCESS;
-        write(project, DATA_ACCESS, "read a secret");
+        writeAudit(project, DATA_ACCESS, "read a secret");
         write(project, "app", "started");
 
         bind(project, "roles/viewer", reader);
@@ -189,6 +192,15 @@ class CloudLoggingListEntriesIamIntegrationTest {
                 .body(Map.of("logName", "projects/" + project + "/logs/" + log, "resource", Map.of("type", "global"),
                         "entries", List.of(Map.of("textPayload", text))))
                 .when().post("/v2/entries:write").then().statusCode(200);
+    }
+
+    // Only the audit recorder writes cloudaudit.googleapis.com logs: a client's write of one is refused.
+    private void writeAudit(String project, String log, String text) {
+        StoredLogEntry entry = new StoredLogEntry();
+        entry.setLogName("projects/" + project + "/logs/" + log);
+        entry.setResourceType("global");
+        entry.setTextPayload(text);
+        logging.writeAuditEntries(List.of(entry));
     }
 
     private static void bind(String project, String role, String member) {
