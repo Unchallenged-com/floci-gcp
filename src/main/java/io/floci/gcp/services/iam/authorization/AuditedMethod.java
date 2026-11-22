@@ -8,6 +8,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -26,11 +27,15 @@ import java.util.Set;
  *        their types enables its Data Access entry too, and names their {@code authorizationInfo[]}
  * @param auditConfigService the service whose auditConfigs enable the method's Data Access entries, which
  *        is {@code serviceName} unless the service's logs are enabled through another one
+ * @param bareAuthorization true when the entry's {@code authorizationInfo} carries neither a {@code permissionType}
+ *        nor resource attributes, as Cloud Storage entries are captured
+ * @param resourceLocations the {@code resourceLocation.currentLocations} of the entry, empty for none
  */
 public record AuditedMethod(String serviceName, String methodName, String resourceName, String logParent,
         String resourceType, Map<String, String> resourceLabels, Map<String, Object> request,
         String policyResource, Map<String, String> resourceAttributes, PermissionType permissionType,
-        Map<String, PermissionType> otherPermissionTypes, String auditConfigService) {
+        Map<String, PermissionType> otherPermissionTypes, String auditConfigService, boolean bareAuthorization,
+        List<String> resourceLocations) {
 
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
@@ -55,7 +60,25 @@ public record AuditedMethod(String serviceName, String methodName, String resour
             String resourceType, Map<String, String> resourceLabels, Map<String, Object> request,
             String policyResource, Map<String, String> resourceAttributes, PermissionType permissionType) {
         this(serviceName, methodName, resourceName, logParent, resourceType, resourceLabels, request, policyResource,
-                resourceAttributes, permissionType, Map.of(), serviceName);
+                resourceAttributes, permissionType, Map.of(), serviceName, false, List.of());
+    }
+
+    /** A method of several permission types, or whose Data Access entries another service's auditConfigs enable. */
+    public AuditedMethod(String serviceName, String methodName, String resourceName, String logParent,
+            String resourceType, Map<String, String> resourceLabels, Map<String, Object> request,
+            String policyResource, Map<String, String> resourceAttributes, PermissionType permissionType,
+            Map<String, PermissionType> otherPermissionTypes, String auditConfigService) {
+        this(serviceName, methodName, resourceName, logParent, resourceType, resourceLabels, request, policyResource,
+                resourceAttributes, permissionType, otherPermissionTypes, auditConfigService, false, List.of());
+    }
+
+    /** A method of one permission type with its entry's authorizationInfo form and resource locations. */
+    public AuditedMethod(String serviceName, String methodName, String resourceName, String logParent,
+            String resourceType, Map<String, String> resourceLabels, Map<String, Object> request,
+            String policyResource, Map<String, String> resourceAttributes, PermissionType permissionType,
+            boolean bareAuthorization, List<String> resourceLocations) {
+        this(serviceName, methodName, resourceName, logParent, resourceType, resourceLabels, request, policyResource,
+                resourceAttributes, permissionType, Map.of(), serviceName, bareAuthorization, resourceLocations);
     }
 
     /** The type of a permission the method checks. */
