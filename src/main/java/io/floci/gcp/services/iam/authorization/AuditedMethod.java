@@ -30,12 +30,14 @@ import java.util.Set;
  * @param bareAuthorization true when the entry's {@code authorizationInfo} carries neither a {@code permissionType}
  *        nor resource attributes, as Cloud Storage entries are captured
  * @param resourceLocations the {@code resourceLocation.currentLocations} of the entry, empty for none
+ * @param operation the entry's {@code LogEntry.operation} ({@code id}, {@code producer}, {@code first},
+ *        {@code last}) for a long-running operation, or null
  */
 public record AuditedMethod(String serviceName, String methodName, String resourceName, String logParent,
         String resourceType, Map<String, String> resourceLabels, Map<String, Object> request,
         String policyResource, Map<String, String> resourceAttributes, PermissionType permissionType,
         Map<String, PermissionType> otherPermissionTypes, String auditConfigService, boolean bareAuthorization,
-        List<String> resourceLocations) {
+        List<String> resourceLocations, Map<String, Object> operation) {
 
     private static final ObjectMapper JSON = CoreJackson.jsonMapper();
 
@@ -60,7 +62,7 @@ public record AuditedMethod(String serviceName, String methodName, String resour
             String resourceType, Map<String, String> resourceLabels, Map<String, Object> request,
             String policyResource, Map<String, String> resourceAttributes, PermissionType permissionType) {
         this(serviceName, methodName, resourceName, logParent, resourceType, resourceLabels, request, policyResource,
-                resourceAttributes, permissionType, Map.of(), serviceName, false, List.of());
+                resourceAttributes, permissionType, Map.of(), serviceName, false, List.of(), null);
     }
 
     /** A method of several permission types, or whose Data Access entries another service's auditConfigs enable. */
@@ -69,7 +71,7 @@ public record AuditedMethod(String serviceName, String methodName, String resour
             String policyResource, Map<String, String> resourceAttributes, PermissionType permissionType,
             Map<String, PermissionType> otherPermissionTypes, String auditConfigService) {
         this(serviceName, methodName, resourceName, logParent, resourceType, resourceLabels, request, policyResource,
-                resourceAttributes, permissionType, otherPermissionTypes, auditConfigService, false, List.of());
+                resourceAttributes, permissionType, otherPermissionTypes, auditConfigService, false, List.of(), null);
     }
 
     /** A method of one permission type with its entry's authorizationInfo form and resource locations. */
@@ -78,7 +80,17 @@ public record AuditedMethod(String serviceName, String methodName, String resour
             String policyResource, Map<String, String> resourceAttributes, PermissionType permissionType,
             boolean bareAuthorization, List<String> resourceLocations) {
         this(serviceName, methodName, resourceName, logParent, resourceType, resourceLabels, request, policyResource,
-                resourceAttributes, permissionType, Map.of(), serviceName, bareAuthorization, resourceLocations);
+                resourceAttributes, permissionType, bareAuthorization, resourceLocations, null);
+    }
+
+    /** A method of one permission type with its authorizationInfo form, resource locations and operation. */
+    public AuditedMethod(String serviceName, String methodName, String resourceName, String logParent,
+            String resourceType, Map<String, String> resourceLabels, Map<String, Object> request,
+            String policyResource, Map<String, String> resourceAttributes, PermissionType permissionType,
+            boolean bareAuthorization, List<String> resourceLocations, Map<String, Object> operation) {
+        this(serviceName, methodName, resourceName, logParent, resourceType, resourceLabels, request, policyResource,
+                resourceAttributes, permissionType, Map.of(), serviceName, bareAuthorization, resourceLocations,
+                operation);
     }
 
     /** The type of a permission the method checks. */
