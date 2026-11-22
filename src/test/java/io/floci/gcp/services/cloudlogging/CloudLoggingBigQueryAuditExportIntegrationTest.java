@@ -60,7 +60,8 @@ class CloudLoggingBigQueryAuditExportIntegrationTest {
     void auditEntriesLandInTheAuditTableWithTheirPayloadAndOperationColumns() {
         String id = id("audit");
         String dataset = dataset("test-project", id);
-        String log = PARENT + "/logs/cloudaudit.googleapis.com%2Factivity";
+        // WriteLogEntries refuses cloudaudit.googleapis.com logs: the AuditLog payload goes to a log of its own.
+        String log = PARENT + "/logs/audit-bq-export";
         sink(id, "bigquery.googleapis.com/projects/test-project/datasets/" + dataset,
                 "logName=\"" + log + "\" AND labels.run=\"" + id + "\"");
         try {
@@ -86,7 +87,7 @@ class CloudLoggingBigQueryAuditExportIntegrationTest {
             write(log, Map.of("timestamp", "2026-11-17T10:00:00Z", "severity", "NOTICE",
                     "labels", Map.of("run", id), "protoPayload", payload,
                     "operation", Map.of("id", "op-1", "producer", "iam.googleapis.com", "first", true)));
-            String table = "cloudaudit_googleapis_com_activity_" + DAY;
+            String table = "audit_bq_export_" + DAY;
 
             JsonPath schema = given().get(tableUrl("test-project", dataset, table)).then().statusCode(200)
                     .extract().jsonPath();
