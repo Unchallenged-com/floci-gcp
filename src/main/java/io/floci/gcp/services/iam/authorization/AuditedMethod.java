@@ -7,6 +7,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -20,12 +21,23 @@ import java.util.Map;
  *        {@code authorizationInfo[].resourceAttributes}, or null to take them from the permission check
  * @param permissionType the type of the permission the method checks: {@code ADMIN_WRITE} methods write
  *        Admin Activity entries, the other types Data Access entries when the policy's auditConfigs enable them
+ * @param bareAuthorization true when the entry's {@code authorizationInfo} carries neither a {@code permissionType}
+ *        nor resource attributes, as Cloud Storage entries are captured
+ * @param resourceLocations the {@code resourceLocation.currentLocations} of the entry, empty for none
  */
 public record AuditedMethod(String serviceName, String methodName, String resourceName, String logParent,
         String resourceType, Map<String, String> resourceLabels, Map<String, Object> request,
-        String policyResource, Map<String, String> resourceAttributes, PermissionType permissionType) {
+        String policyResource, Map<String, String> resourceAttributes, PermissionType permissionType,
+        boolean bareAuthorization, List<String> resourceLocations) {
 
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+
+    public AuditedMethod(String serviceName, String methodName, String resourceName, String logParent,
+            String resourceType, Map<String, String> resourceLabels, Map<String, Object> request,
+            String policyResource, PermissionType permissionType) {
+        this(serviceName, methodName, resourceName, logParent, resourceType, resourceLabels, request, policyResource,
+                null, permissionType, false, List.of());
+    }
 
     /** An Admin Activity method. */
     public AuditedMethod(String serviceName, String methodName, String resourceName, String logParent,
@@ -33,14 +45,6 @@ public record AuditedMethod(String serviceName, String methodName, String resour
             String policyResource) {
         this(serviceName, methodName, resourceName, logParent, resourceType, resourceLabels, request, policyResource,
                 PermissionType.ADMIN_WRITE);
-    }
-
-    /** A method whose {@code authorizationInfo[].resourceAttributes} come from its permission checks. */
-    public AuditedMethod(String serviceName, String methodName, String resourceName, String logParent,
-            String resourceType, Map<String, String> resourceLabels, Map<String, Object> request,
-            String policyResource, PermissionType permissionType) {
-        this(serviceName, methodName, resourceName, logParent, resourceType, resourceLabels, request, policyResource,
-                null, permissionType);
     }
 
     /** A request object typed {@code type.googleapis.com/<protoType>}, starting from the given JSON fields. */

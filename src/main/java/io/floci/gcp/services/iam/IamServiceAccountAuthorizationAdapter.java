@@ -307,7 +307,7 @@ public class IamServiceAccountAuthorizationAdapter implements IamAuthorizationAd
             created.put("service_account", account);
             return Optional.of(new AuditedMethod(SERVICE, methodName, operation.resource(), operation.resource(),
                     "service_account", accountLabels(project, email), created, null,
-                    Map.of("type", SERVICE + "/ServiceAccount"), PermissionType.ADMIN_WRITE));
+                    Map.of("type", SERVICE + "/ServiceAccount"), PermissionType.ADMIN_WRITE, false, List.of()));
         }
         String name = operation.resource();
         int keyMarker = name.indexOf("/keys/");
@@ -340,7 +340,8 @@ public class IamServiceAccountAuthorizationAdapter implements IamAuthorizationAd
         return Optional.of(new AuditedMethod(credentials ? CREDENTIALS_SERVICE : SERVICE, methodName, resourceName,
                 "projects/" + project, "service_account", labels, audited,
                 "SetIAMPolicy".equals(method) ? accountName : null,
-                credentials ? null : Map.of("name", resourceName, "type", SERVICE + type), permissionType));
+                credentials ? null : Map.of("name", resourceName, "type", SERVICE + type), permissionType, false,
+                List.of()));
     }
 
     @Override

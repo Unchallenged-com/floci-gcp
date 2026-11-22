@@ -29,7 +29,6 @@ import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Records the unary gRPC calls that write audit entries. It wraps IAM authorization, so a
@@ -64,25 +63,24 @@ public class AuditGrpcInterceptor implements ServerInterceptor {
         }
         String service = call.getMethodDescriptor().getServiceName();
         String method = call.getMethodDescriptor().getBareMethodName();
-        AtomicReference<AuditLogRecorder.Call> audited = new AtomicReference<>();
+        AuditLogRecorder.Scope scope = new AuditLogRecorder.Scope(headers.get(AUTHORIZATION), callerIp(call),
+                headers.get(USER_AGENT));
         ServerCall<ReqT, RespT> recording = new SimpleForwardingServerCall<>(call) {
             @Override
             public void close(Status status, Metadata trailers) {
-                AuditLogRecorder.Call pending = audited.getAndSet(null);
-                if (pending != null) {
-                    recorder.complete(pending, status.getCode().value(), status.getDescription());
-                }
+                recorder.complete(scope, status.getCode().value(), status.getDescription());
                 super.close(status, trailers);
             }
         };
-        Context context = Context.current().withValue(IamPolicyWriteCapture.GRPC, new IamPolicyWriteCapture());
+        Context context = Context.current().withValue(AuditLogRecorder.GRPC_SCOPE, scope)
+                .withValue(IamPolicyWriteCapture.GRPC, new IamPolicyWriteCapture());
         return Contexts.interceptCall(context, recording, headers, (contextCall, contextHeaders) -> {
             ServerCall.Listener<ReqT> listener = next.startCall(contextCall, contextHeaders);
             return new SimpleForwardingServerCallListener<>(listener) {
                 @Override
                 public void onMessage(ReqT message) {
                     if (message instanceof Message proto) {
-                        begin(service, method, proto, headers, call).ifPresent(audited::set);
+                        begin(scope, service, method, proto);
                     }
                     super.onMessage(message);
                 }
@@ -90,8 +88,7 @@ public class AuditGrpcInterceptor implements ServerInterceptor {
         });
     }
 
-    private Optional<AuditLogRecorder.Call> begin(String service, String method, Message request, Metadata headers,
-            ServerCall<?, ?> call) {
+    private void begin(AuditLogRecorder.Scope scope, String service, String method, Message request) {
         try {
             String policyResource = !IAM_POLICY_SERVICE.equals(service) ? null : switch (request) {
                 case SetIamPolicyRequest policy -> policy.getResource();
@@ -102,20 +99,18 @@ public class AuditGrpcInterceptor implements ServerInterceptor {
                     ? (policyResource == null ? Optional.empty() : registry.resource(policyResource))
                     : registry.grpc(service);
             if (adapter.isEmpty()) {
-                return Optional.empty();
+                return;
             }
             IamOperation operation = policyResource != null
                     ? new IamOperation(method, policyResource)
                     : adapter.get().grpcOperation(method, request);
             if (!adapter.get().auditedOperations().contains(operation.name())) {
-                return Optional.empty();
+                return;
             }
             JsonNode body = mapper.readTree(ProtoJson.print(request));
-            return recorder.begin(adapter.get(), operation, new AuditRequest(method, body, Map.of(), true),
-                    headers.get(AUTHORIZATION), callerIp(call), headers.get(USER_AGENT));
+            recorder.begin(scope, adapter.get(), operation, new AuditRequest(method, body, Map.of(), true));
         } catch (RuntimeException e) {
             LOG.debugf(e, "No audit mapping for gRPC %s/%s", service, method);
-            return Optional.empty();
         }
     }
 
