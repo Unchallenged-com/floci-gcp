@@ -55,10 +55,11 @@ class AuditLogRecorderTest {
     }
 
     private Optional<AuditLogRecorder.Call> begin(String project, String method, String authorization) {
-        return recorder.begin(secretManager,
+        AuditLogRecorder.Scope scope = new AuditLogRecorder.Scope(authorization, "127.0.0.1", "test");
+        recorder.begin(scope, secretManager,
                 new IamOperation(method, "projects/" + project + "/secrets/db-password/versions/1"),
-                new AuditRequest("GET", CoreJackson.jsonMapper().createObjectNode(), Map.of(), false),
-                authorization, "127.0.0.1", "test");
+                new AuditRequest("GET", CoreJackson.jsonMapper().createObjectNode(), Map.of(), false));
+        return scope.pending().stream().findFirst();
     }
 
     private static void enable(String project, Map<String, Object> logConfig) {
