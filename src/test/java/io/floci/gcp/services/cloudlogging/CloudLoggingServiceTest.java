@@ -126,7 +126,7 @@ class CloudLoggingServiceTest {
                 .setAuthenticationInfo(AuthenticationInfo.newBuilder().setPrincipalEmail("admin@example.com"))
                 .build())));
         audit.setOperation(Map.of("id", "operation-1", "producer", "iam.googleapis.com", "first", true));
-        write(audit);
+        service.writeAuditEntries(List.of(audit));
         StoredLogEntry app = text(LOG, "ERROR", "boom");
         app.setResourceLabels(Map.of("zone", "us-east1-b"));
         write(app);
