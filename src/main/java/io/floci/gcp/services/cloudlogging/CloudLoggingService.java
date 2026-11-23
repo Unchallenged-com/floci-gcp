@@ -50,11 +50,6 @@ public class CloudLoggingService {
             Pattern.compile("(?:projects|organizations|folders|billingAccounts)/[^/]+");
     private static final Pattern VIEW = Pattern.compile(CONTAINER.pattern()
             + "/locations/[^/]+/buckets/[^/]+/views/[^/]+");
-    // The _Required sink's inclusion filter (https://docs.cloud.google.com/logging/docs/routing/overview).
-    private static final Set<String> REQUIRED_LOG_IDS = Set.of("cloudaudit.googleapis.com/activity",
-            "externalaudit.googleapis.com/activity", "cloudaudit.googleapis.com/system_event",
-            "externalaudit.googleapis.com/system_event", "cloudaudit.googleapis.com/access_transparency",
-            "externalaudit.googleapis.com/access_transparency");
 
     private final StorageBackend<String, StoredLogEntry> entryStore;
     private final AtomicLong sequence = new AtomicLong(0);
@@ -63,6 +58,7 @@ public class CloudLoggingService {
     private final EmulatorConfig config;
     private final GrpcServerManager grpcServerManager;
     private final CloudLoggingSinkService sinkService;
+    private final CloudLoggingBucketService bucketService;
     private final CloudLoggingMetricService metricService;
     private final ProjectRegistry projects;
     private final Instance<IamAuthorizationService> authorization;
@@ -72,13 +68,14 @@ public class CloudLoggingService {
     @Inject
     public CloudLoggingService(ServiceRegistry serviceRegistry, EmulatorConfig config,
             StorageFactory storageFactory, GrpcServerManager grpcServerManager, CloudLoggingSinkService sinkService,
-            CloudLoggingMetricService metricService, ProjectRegistry projects,
+            CloudLoggingBucketService bucketService, CloudLoggingMetricService metricService, ProjectRegistry projects,
             Instance<IamAuthorizationService> authorization, CloudLoggingIamAuthorizationAdapter iamAdapter,
             Instance<AuditTrail> auditTrail) {
         this.serviceRegistry = serviceRegistry;
         this.config = config;
         this.grpcServerManager = grpcServerManager;
         this.sinkService = sinkService;
+        this.bucketService = bucketService;
         this.metricService = metricService;
         this.projects = projects;
         this.authorization = authorization;
@@ -99,6 +96,7 @@ public class CloudLoggingService {
         this.config = null;
         this.grpcServerManager = null;
         this.sinkService = null;
+        this.bucketService = null;
         this.metricService = null;
         this.authorization = null;
         this.iamAdapter = null;
@@ -111,14 +109,15 @@ public class CloudLoggingService {
                 .storageKey("logging")
                 .protocol(ServiceProtocol.GRPC)
                 .resourceClasses(CloudLoggingController.class, CloudLoggingConfigController.class,
-                        CloudLoggingConfigHttpController.class, CloudLoggingMetricsController.class,
+                        CloudLoggingConfigHttpController.class, CloudLoggingBucketHttpController.class,
+                        CloudLoggingMetricsController.class,
                         CloudLoggingMetricsHttpController.class)
                 .api("logging.googleapis.com", "Cloud Logging API", CloudLoggingHttpController.class)
                 .usageAdapter(new CloudLoggingServiceUsageAdapter())
                 .build());
         grpcServerManager.bind(new CloudLoggingController(this));
         if (config.services().logging().enabled()) {
-            grpcServerManager.bind(new CloudLoggingConfigController(sinkService));
+            grpcServerManager.bind(new CloudLoggingConfigController(sinkService, bucketService));
             grpcServerManager.bind(new CloudLoggingMetricsController(metricService));
         }
     }
@@ -357,7 +356,7 @@ public class CloudLoggingService {
 
     public void deleteLog(String logName) {
         String logId = SinkLogEntryFilter.decodedLogId(logName);
-        if (logId != null && REQUIRED_LOG_IDS.contains(logId)) {
+        if (logId != null && CloudLoggingSinkService.REQUIRED_LOG_IDS.contains(logId)) {
             // logs.delete "Deletes all the log entries in a log for the global _Default Log Bucket"; these logs
             // are routed to the _Required bucket, whose entries cannot be deleted.
             throw GcpException.invalidArgument("Log entries in the _Required bucket cannot be deleted: " + logName);
