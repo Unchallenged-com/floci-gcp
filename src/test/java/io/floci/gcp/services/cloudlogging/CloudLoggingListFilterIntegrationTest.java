@@ -20,6 +20,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -112,16 +114,18 @@ class CloudLoggingListFilterIntegrationTest {
      */
     @Test
     void storedValuesThatFailConversionDoNotMatchOverBothTransports() {
+        // Within the _Default bucket's retention, which hides older entries.
+        Instant recent = Instant.now().minus(1, ChronoUnit.HOURS);
         writeRest(Map.of("textPayload", "bad-time", "severity", "INFO", "timestamp", "yesterday"));
-        writeRest(Map.of("textPayload", "bad-severity", "severity", "bogus", "timestamp", "2026-06-01T00:00:00Z"));
-        writeRest(Map.of("textPayload", "valid", "severity", "WARNING", "timestamp", "2026-06-01T00:00:00Z"));
+        writeRest(Map.of("textPayload", "bad-severity", "severity", "bogus", "timestamp", recent.toString()));
+        writeRest(Map.of("textPayload", "valid", "severity", "WARNING", "timestamp", recent.plusSeconds(1).toString()));
         write(PARENT + "/logs/" + logId + "-app%2", Map.of("textPayload", "incomplete-escape"));
         write(PARENT + "/logs/" + logId + "-app%zz", Map.of("textPayload", "invalid-escape"));
         String log = "log_id(\"" + logId + "\") AND ";
 
         assertEquals(List.of("valid"), textPayloads(listGrpc(log + "severity>=WARNING")));
         assertEquals(List.of("bad-severity", "valid"),
-                listRest(log + "timestamp>=\"2026-01-01T00:00:00Z\""));
+                listRest(log + "timestamp>=\"" + recent.minus(1, ChronoUnit.DAYS) + "\""));
         assertEquals(List.of(), textPayloads(listGrpc("log_id(\"other-" + logId + "\")")));
         assertEquals(List.of(), listRest("log_id(\"other-" + logId + "\")"));
     }
