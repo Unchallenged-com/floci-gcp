@@ -313,6 +313,12 @@ changed. What follows holds for all four unless it names a project.
   retention rules apply going forward and not retroactively": an entry that had aged out does not come back
   ([Configure log buckets](https://docs.cloud.google.com/logging/docs/buckets)). Retention is enforced immediately,
   where Cloud Logging's is "an eventually-consistent process".
+- "Incoming log entries with timestamps that are [...] more than 24 hours in the future are discarded"
+  ([Routing and storage overview](https://docs.cloud.google.com/logging/docs/routing/overview)): no bucket stores an
+  entry whose `timestamp` is more than 24 hours after its `receiveTimestamp`, so it is not listed, but "those log
+  entries can still be exported with LogSinks"
+  ([entries.write](https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/entries/write)) and log-based
+  metrics count it. This applies to folder, organization and billing-account entries too.
 
 Changes to `_Default` use `cloudlogging-buckets.json`, `cloudlogging-bucket-retention.json` (the history of its
 retention changes) and `cloudlogging-sinks.json` through `StorageFactory`.
