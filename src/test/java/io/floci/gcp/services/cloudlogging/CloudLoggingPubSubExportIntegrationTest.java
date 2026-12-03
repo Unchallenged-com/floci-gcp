@@ -116,14 +116,13 @@ class CloudLoggingPubSubExportIntegrationTest {
     }
 
     /**
-     * A stored severity the filter cannot convert fails its comparison, "If an attempted conversion fails, then the
-     * comparison fails" (https://cloud.google.com/logging/docs/view/logging-query-language): the sink filter does not
-     * match it, an exclusion that negates the comparison excludes it, and the other entries of the write are still
-     * routed.
+     * A severity number LogSeverity does not list is kept, since "The effect of using numeric values other than those
+     * listed is undefined" (https://cloud.google.com/logging/docs/reference/v2/rest/v2/LogEntry#logseverity): sink
+     * filters and exclusions compare it as a number, and the entry is published with it.
      */
     @Test
-    void storedSeveritiesThatFailConversionFailTheirComparisonInSinksAndExclusions() throws Exception {
-        String id = "pubsub-bogus-" + UUID.randomUUID();
+    void severityNumbersLogSeverityDoesNotListAreComparedAndPublished() throws Exception {
+        String id = "pubsub-unlisted-" + UUID.randomUUID();
         String topic = PARENT + "/topics/" + id;
         String subscription = PARENT + "/subscriptions/" + id;
         String log = PARENT + "/logs/" + id;
@@ -134,25 +133,33 @@ class CloudLoggingPubSubExportIntegrationTest {
                 .setFilter("(logName=\"" + log + "\" AND severity>=WARNING) OR logName=\"" + excludedLog + "\"")
                 .addExclusions(LogExclusion.newBuilder().setName("quiet").setFilter("NOT severity>=WARNING"))
                 .build(), true);
+        ManagedChannel channel = ManagedChannelBuilder.forAddress(endpoint.getHost(), endpoint.getPort())
+                .usePlaintext().build();
         try {
             for (String logName : List.of(log, excludedLog)) {
-                given().urlEncodingEnabled(false).contentType("application/json")
-                        .body(Map.of("logName", logName, "entries", List.of(
-                                Map.of("severity", "bogus", "textPayload", "bogus-" + logName),
-                                Map.of("severity", "INFO", "textPayload", "info-" + logName),
-                                Map.of("severity", "ERROR", "textPayload", "error-" + logName))))
-                        .post("/v2/entries:write").then().statusCode(200);
+                LoggingServiceV2Grpc.newBlockingStub(channel).withDeadlineAfter(10, TimeUnit.SECONDS)
+                        .writeLogEntries(WriteLogEntriesRequest.newBuilder().setLogName(logName)
+                                .addEntries(LogEntry.newBuilder().setSeverityValue(150)
+                                        .setTextPayload("150-" + logName))
+                                .addEntries(LogEntry.newBuilder().setSeverityValue(450)
+                                        .setTextPayload("450-" + logName))
+                                .addEntries(LogEntry.newBuilder().setSeverity(LogSeverity.ERROR)
+                                        .setTextPayload("error-" + logName))
+                                .build());
             }
 
             List<String> routed = new ArrayList<>();
             for (ReceivedMessage message : pubsub.pull(subscription, 10)) {
-                routed.add(json.readTree(message.getMessage().getData().toStringUtf8()).path("textPayload").asText());
+                JsonNode entry = json.readTree(message.getMessage().getData().toStringUtf8());
+                routed.add(entry.path("textPayload").asText() + "@" + entry.path("severity").asText());
             }
-            assertEquals(List.of("error-" + log, "error-" + excludedLog), routed);
+            assertEquals(List.of("450-" + log + "@450", "error-" + log + "@ERROR",
+                    "450-" + excludedLog + "@450", "error-" + excludedLog + "@ERROR"), routed);
         } finally {
             sinks.deleteSink(PARENT + "/sinks/" + id);
             pubsub.deleteSubscription(subscription);
             pubsub.deleteTopic(topic);
+            channel.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
         }
     }
 

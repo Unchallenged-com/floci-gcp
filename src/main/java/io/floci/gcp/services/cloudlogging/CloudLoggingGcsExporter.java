@@ -14,7 +14,6 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
-import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -68,8 +67,9 @@ public class CloudLoggingGcsExporter {
         for (Map.Entry<String, List<StoredLogEntry>> batch : batches.entrySet()) {
             // A numeric shard plus generation precondition prevents replacement of any existing export.
             String object = batch.getKey() + Long.toUnsignedString(UUID.randomUUID().getMostSignificantBits());
-            Instant hour = Instant.parse(batch.getValue().getFirst().getTimestamp()).truncatedTo(ChronoUnit.HOURS);
-            Instant received = Instant.parse(batch.getValue().getFirst().getReceiveTimestamp());
+            StoredLogEntry first = batch.getValue().getFirst();
+            Instant hour = StoredLogValues.instant(first.getTimestamp()).truncatedTo(ChronoUnit.HOURS);
+            Instant received = StoredLogValues.instant(first.getReceiveTimestamp());
             if (!hour.equals(received.truncatedTo(ChronoUnit.HOURS))) {
                 object += ":" + Instant.now().getEpochSecond();
             }
@@ -102,10 +102,9 @@ public class CloudLoggingGcsExporter {
     }
 
     private static String objectPrefix(StoredLogEntry entry) {
-        String encodedLog = entry.getLogName().substring(entry.getLogName().indexOf("/logs/") + 6);
-        String log = URLDecoder.decode(encodedLog.replace("+", "%2B"), StandardCharsets.UTF_8);
-        Instant hour = Instant.parse(entry.getTimestamp()).truncatedTo(ChronoUnit.HOURS);
-        Instant receiveHour = Instant.parse(entry.getReceiveTimestamp()).truncatedTo(ChronoUnit.HOURS);
+        String log = StoredLogValues.exportedLogId(entry.getLogName());
+        Instant hour = StoredLogValues.instant(entry.getTimestamp()).truncatedTo(ChronoUnit.HOURS);
+        Instant receiveHour = StoredLogValues.instant(entry.getReceiveTimestamp()).truncatedTo(ChronoUnit.HOURS);
         return log + "/" + DIRECTORY.format(hour) + TIME.format(hour) + "_"
                 + TIME.format(hour.plusSeconds(3599)) + (hour.equals(receiveHour) ? "_S" : "_A");
     }

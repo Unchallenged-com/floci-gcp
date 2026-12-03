@@ -66,6 +66,23 @@ class SinkLogEntryFilterTest {
         }
     }
 
+    /**
+     * Writes now refuse a severity that is not a LogSeverity value and a timestamp that is not RFC 3339, but entries
+     * stored before can hold them. "If an attempted conversion fails, then the comparison fails"
+     * (https://cloud.google.com/logging/docs/view/logging-query-language), and its negation holds.
+     */
+    @Test
+    void storedSeveritiesAndTimestampsThatFailConversionFailTheirComparison() {
+        StoredLogEntry entry = entry();
+        entry.setSeverity("bogus");
+        entry.setTimestamp("yesterday");
+        assertFalse(SinkLogEntryFilter.parse("severity>=DEFAULT").test(entry));
+        assertTrue(SinkLogEntryFilter.parse("NOT severity>=WARNING").test(entry));
+        assertFalse(SinkLogEntryFilter.parse("timestamp>=\"2000-01-01T00:00:00Z\"").test(entry));
+        assertFalse(SinkLogEntryFilter.parse("timestamp<\"2100-01-01T00:00:00Z\"").test(entry));
+        assertTrue(SinkLogEntryFilter.parse("severity>=WARNING").test(entry()));
+    }
+
     @Test
     void logIdMatchesTheUrlDecodedLogIdOfTheEntry() {
         StoredLogEntry entry = entry();
