@@ -2,6 +2,8 @@ package io.floci.gcp.services.cloudlogging;
 
 import com.google.cloud.audit.AuditLog;
 import com.google.cloud.audit.AuthenticationInfo;
+import com.google.logging.type.LogSeverity;
+import com.google.logging.v2.LogEntry;
 import com.google.protobuf.Any;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.PageToken;
@@ -226,5 +228,27 @@ class CloudLoggingServiceTest {
         GcpException ex = assertThrows(GcpException.class,
                 () -> service.listLogEntries(List.of(), null, null, 0, null));
         assertEquals("INVALID_ARGUMENT", ex.getGcpStatus());
+    }
+
+    /**
+     * Writes now refuse a severity that is not a LogSeverity value and a timestamp that is not RFC 3339, but entries
+     * stored before can hold them. They are still listed: an unreadable severity as DEFAULT, "The log entry has no
+     * assigned severity level" (https://cloud.google.com/logging/docs/reference/v2/rest/v2/LogEntry#logseverity), a
+     * lowercase level as that level, as the filter reads it, and an unreadable timestamp as the epoch, where listing
+     * orders it.
+     */
+    @Test
+    void entriesStoredWithUnreadableValuesAreStillListedOverGrpc() {
+        StoredLogEntry bogus = text(LOG, "bogus", "bogus");
+        bogus.setTimestamp("yesterday");
+        write(bogus);
+        write(text(LOG, "info", "lowercase"));
+
+        List<LogEntry> listed = list(null).stream().map(CloudLoggingController::toProto).toList();
+        assertEquals(List.of("bogus", "lowercase"),
+                listed.stream().map(LogEntry::getTextPayload).toList());
+        assertEquals(LogSeverity.DEFAULT, listed.get(0).getSeverity());
+        assertEquals(0L, listed.get(0).getTimestamp().getSeconds());
+        assertEquals(LogSeverity.INFO, listed.get(1).getSeverity());
     }
 }

@@ -24,6 +24,18 @@ class BigQueryLogRowsServiceTest {
         assertEquals("export_errors", BigQueryLogRows.errorsTableId(entry("x", "2017-12-31T23:59:59Z"), true));
     }
 
+    /**
+     * Writes now refuse a timestamp that is not RFC 3339, but entries stored before can hold one: its table is dated
+     * by the epoch, where listing orders it. A log ID that does not decode names its table as written.
+     */
+    @Test
+    void unreadableTimestampsAndLogIdsStillNameATable() {
+        assertEquals("syslog_19700101", BigQueryLogRows.tableId(entry("syslog", "yesterday"), false));
+        assertEquals("export_errors_19700101", BigQueryLogRows.errorsTableId(entry("syslog", "yesterday"), false));
+        assertEquals("app_2_20171231", BigQueryLogRows.tableId(entry("app%2", "2017-12-31T23:59:59Z"), false));
+        assertEquals("app_zz", BigQueryLogRows.tableId(entry("app%zz", "2017-12-31T23:59:59Z"), true));
+    }
+
     @Test
     void rowsKeepLogEntryNamesAndNormalizeUserAndPayloadKeys() {
         StoredLogEntry entry = entry("app", "2026-11-17T10:00:00Z");

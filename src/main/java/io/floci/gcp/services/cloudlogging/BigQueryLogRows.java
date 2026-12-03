@@ -2,9 +2,6 @@ package io.floci.gcp.services.cloudlogging;
 
 import io.floci.gcp.services.cloudlogging.model.StoredLogEntry;
 
-import java.net.URLDecoder;
-import java.nio.charset.StandardCharsets;
-import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -29,14 +26,13 @@ final class BigQueryLogRows {
 
     /** {@code syslog_20170523}, or {@code syslog} for partitioned tables; {@code -}, {@code .} and {@code /} become {@code _}. */
     static String tableId(StoredLogEntry entry, boolean partitioned) {
-        String encoded = entry.getLogName().substring(entry.getLogName().indexOf("/logs/") + "/logs/".length());
-        String log = URLDecoder.decode(encoded.replace("+", "%2B"), StandardCharsets.UTF_8)
-                .replaceAll("[^A-Za-z0-9_]", "_");
-        return partitioned ? log : log + "_" + DAY.format(Instant.parse(entry.getTimestamp()));
+        String log = StoredLogValues.exportedLogId(entry.getLogName()).replaceAll("[^A-Za-z0-9_]", "_");
+        return partitioned ? log : log + "_" + DAY.format(StoredLogValues.instant(entry.getTimestamp()));
     }
 
     static String errorsTableId(StoredLogEntry entry, boolean partitioned) {
-        return partitioned ? ERRORS_TABLE : ERRORS_TABLE + "_" + DAY.format(Instant.parse(entry.getTimestamp()));
+        return partitioned ? ERRORS_TABLE
+                : ERRORS_TABLE + "_" + DAY.format(StoredLogValues.instant(entry.getTimestamp()));
     }
 
     static Map<String, Object> row(StoredLogEntry entry) {

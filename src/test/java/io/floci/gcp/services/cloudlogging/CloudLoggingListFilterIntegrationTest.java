@@ -105,23 +105,19 @@ class CloudLoggingListFilterIntegrationTest {
     }
 
     /**
-     * Writes accept a timestamp, a severity and a log name that the filter cannot convert. Such a comparison fails,
-     * "If an attempted conversion fails, then the comparison fails"
-     * (https://cloud.google.com/logging/docs/view/logging-query-language), so the entry is left out and the rest of
-     * the list is answered.
+     * Writes accept a log name whose log ID does not decode. Its log_id() comparison fails, "If an attempted
+     * conversion fails, then the comparison fails" (https://cloud.google.com/logging/docs/view/logging-query-language),
+     * so the entry is left out and the rest of the list is answered.
      */
     @Test
     void storedValuesThatFailConversionDoNotMatchOverBothTransports() {
-        writeRest(Map.of("textPayload", "bad-time", "severity", "INFO", "timestamp", "yesterday"));
-        writeRest(Map.of("textPayload", "bad-severity", "severity", "bogus", "timestamp", "2026-06-01T00:00:00Z"));
         writeRest(Map.of("textPayload", "valid", "severity", "WARNING", "timestamp", "2026-06-01T00:00:00Z"));
         write(PARENT + "/logs/" + logId + "-app%2", Map.of("textPayload", "incomplete-escape"));
         write(PARENT + "/logs/" + logId + "-app%zz", Map.of("textPayload", "invalid-escape"));
         String log = "log_id(\"" + logId + "\") AND ";
 
         assertEquals(List.of("valid"), textPayloads(listGrpc(log + "severity>=WARNING")));
-        assertEquals(List.of("bad-severity", "valid"),
-                listRest(log + "timestamp>=\"2026-01-01T00:00:00Z\""));
+        assertEquals(List.of("valid"), listRest(log + "timestamp>=\"2026-01-01T00:00:00Z\""));
         assertEquals(List.of(), textPayloads(listGrpc("log_id(\"other-" + logId + "\")")));
         assertEquals(List.of(), listRest("log_id(\"other-" + logId + "\")"));
     }

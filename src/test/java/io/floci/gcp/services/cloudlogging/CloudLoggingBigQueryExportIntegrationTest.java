@@ -148,6 +148,29 @@ class CloudLoggingBigQueryExportIntegrationTest {
         }
     }
 
+    /**
+     * "[LOG_ID] must be URL-encoded within logName"
+     * (https://cloud.google.com/logging/docs/reference/v2/rest/v2/LogEntry), but the reference does not say what a
+     * write whose log ID does not decode gets, so such a write is still accepted and lands in a table named after the
+     * log ID as written.
+     */
+    @Test
+    void logIdsThatDoNotDecodeLandInATableNamedAfterTheLogIdAsWritten() {
+        String id = id("undecodable");
+        String dataset = dataset("test-project", id);
+        String log = PARENT + "/logs/app-" + id + "%2";
+        sink(id, "bigquery.googleapis.com/projects/test-project/datasets/" + dataset, log, false);
+        try {
+            write(log, Map.of("textPayload", "kept", "timestamp", "2026-11-17T10:00:00Z"));
+            String table = "app_" + id.replace("-", "_") + "_2_" + DAY;
+
+            given().get(tableUrl("test-project", dataset, table) + "/data").then().statusCode(200)
+                    .body("totalRows", equalTo("1"));
+        } finally {
+            deleteSink(id);
+        }
+    }
+
     private static String id(String prefix) {
         return prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
     }

@@ -1,7 +1,10 @@
 package io.floci.gcp.services.cloudlogging;
 
+import com.google.logging.type.LogSeverity;
+import com.google.protobuf.util.Timestamps;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.PageToken;
+import io.floci.gcp.core.common.ProtoJsonEnums;
 import io.floci.gcp.services.cloudlogging.model.StoredLogEntry;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -16,6 +19,8 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
+import java.math.BigDecimal;
+import java.text.ParseException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -58,7 +63,7 @@ public class CloudLoggingHttpController {
             List<StoredLogEntry> entries = new ArrayList<>();
             if (body.get("entries") instanceof List<?> rawEntries) {
                 for (Object o : rawEntries) {
-                    entries.add(toStored((Map<String, Object>) o));
+                    entries.add(toStored((Map<String, Object>) o, entries.size()));
                 }
             }
             service.writeLogEntries(defaultLogName, defaultResourceType, defaultResourceLabels,
@@ -123,11 +128,11 @@ public class CloudLoggingHttpController {
     // ── JSON mapping ─────────────────────────────────────────────────────────
 
     @SuppressWarnings("unchecked")
-    private static StoredLogEntry toStored(Map<String, Object> m) {
+    private static StoredLogEntry toStored(Map<String, Object> m, int index) {
         StoredLogEntry e = new StoredLogEntry();
         e.setLogName((String) m.get("logName"));
         if (m.get("severity") != null) {
-            e.setSeverity(String.valueOf(m.get("severity")));
+            e.setSeverity(severity(m.get("severity"), index));
         }
         e.setTextPayload((String) m.get("textPayload"));
         if (m.get("jsonPayload") != null) {
@@ -144,17 +149,59 @@ public class CloudLoggingHttpController {
         if (m.get("labels") instanceof Map<?, ?> l) {
             e.setLabels((Map<String, String>) l);
         }
-        e.setTimestamp((String) m.get("timestamp"));
+        e.setTimestamp(timestamp(m.get("timestamp"), index));
         e.setInsertId((String) m.get("insertId"));
         e.setTrace((String) m.get("trace"));
         e.setSpanId((String) m.get("spanId"));
         return e;
     }
 
+    /**
+     * A LogSeverity value, sent as "The name of the enum value as specified in proto" or as its integer
+     * (https://protobuf.dev/programming-guides/json/); anything else does not parse. A whole number LogSeverity does
+     * not list is kept, since "The effect of using numeric values other than those listed is undefined"
+     * (https://cloud.google.com/logging/docs/reference/v2/rest/v2/LogEntry#logseverity).
+     */
+    private static String severity(Object value, int index) {
+        if (value instanceof Number number) {
+            try {
+                int whole = new BigDecimal(number.toString()).intValueExact();
+                if (LogSeverity.forNumber(whole) == null) {
+                    return Integer.toString(whole);
+                }
+            } catch (NumberFormatException | ArithmeticException notWhole) {
+                // Left to the shared enum reading, which refuses it.
+            }
+        }
+        return ProtoJsonEnums.name(value, LogSeverity.getDescriptor(), "entries[" + index + "].severity");
+    }
+
+    /**
+     * An RFC 3339 timestamp, "Z-normalized" as proto3 JSON prints one (https://protobuf.dev/programming-guides/json/);
+     * anything else does not parse.
+     */
+    private static String timestamp(Object value, int index) {
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof String text) {
+            try {
+                return Timestamps.toString(Timestamps.parse(text));
+            } catch (ParseException notRfc3339) {
+                // Refused below.
+            }
+        }
+        String shown = value instanceof String ? "\"" + value + "\"" : String.valueOf(value);
+        throw GcpException.invalidArgument("Invalid value at 'entries[" + index + "].timestamp' "
+                + "(type.googleapis.com/google.protobuf.Timestamp), " + shown);
+    }
+
     private static Map<String, Object> toJson(StoredLogEntry e) {
         Map<String, Object> json = new LinkedHashMap<>();
         json.put("logName", e.getLogName());
-        json.put("severity", e.getSeverity());
+        int severity = StoredLogValues.severity(e.getSeverity());
+        LogSeverity level = LogSeverity.forNumber(severity);
+        json.put("severity", level != null ? level.name() : severity);
         if (e.getInsertId() != null) {
             json.put("insertId", e.getInsertId());
         }
