@@ -182,7 +182,7 @@ public class CloudLoggingService {
         List<String> prefixes = resourceNames.stream().map(r -> r + "/logs/").collect(Collectors.toList());
 
         Comparator<StoredLogEntry> comparator = Comparator
-                .comparing(CloudLoggingService::entryInstant)
+                .comparing((StoredLogEntry entry) -> StoredLogValues.instant(entry.getTimestamp()))
                 .thenComparingLong(StoredLogEntry::getSequence);
         if (orderBy != null && orderBy.toLowerCase().contains("desc")) {
             comparator = comparator.reversed();
@@ -222,14 +222,6 @@ public class CloudLoggingService {
 
     private static String key(StoredLogEntry entry) {
         return entry.getLogName() + "#" + entry.getSequence();
-    }
-
-    private static Instant entryInstant(StoredLogEntry entry) {
-        try {
-            return Instant.parse(entry.getTimestamp());
-        } catch (Exception e) {
-            return Instant.EPOCH;
-        }
     }
 
     private static Map<String, String> mergeLabels(Map<String, String> defaults, Map<String, String> entryLabels) {

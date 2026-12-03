@@ -14,8 +14,6 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
-import java.net.URLDecoder;
-import java.nio.charset.StandardCharsets;
 import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -174,24 +172,7 @@ final class SinkLogEntryFilter {
             throw unsupported();
         }
         String expected = decode(raw);
-        return entry -> expected.equals(decodedLogId(entry.getLogName()));
-    }
-
-    /**
-     * The log ID of a log name, URL-decoded, or null when it has none or does not decode. "[LOG_ID] must be
-     * URL-encoded within logName" (https://cloud.google.com/logging/docs/reference/v2/rest/v2/LogEntry), and URL
-     * encoding keeps a literal plus sign, which {@link URLDecoder} would read as a space.
-     */
-    private static String decodedLogId(String name) {
-        int marker = name == null ? -1 : name.indexOf("/logs/");
-        if (marker < 0) {
-            return null;
-        }
-        try {
-            return URLDecoder.decode(name.substring(marker + 6).replace("+", "%2B"), StandardCharsets.UTF_8);
-        } catch (IllegalArgumentException malformed) {
-            return null;
-        }
+        return entry -> expected.equals(StoredLogValues.decodedLogId(entry.getLogName()));
     }
 
     static Function<StoredLogEntry, Object> accessor(String field) {

@@ -243,6 +243,30 @@ class CloudLoggingExportIntegrationTest {
         }
     }
 
+    /**
+     * "[LOG_ID] must be URL-encoded within logName"
+     * (https://cloud.google.com/logging/docs/reference/v2/rest/v2/LogEntry), but the reference does not say what a
+     * write whose log ID does not decode gets, so such a write is still accepted and its export is named after the
+     * log ID as written.
+     */
+    @Test
+    void logIdsThatDoNotDecodeAreExportedUnderTheLogIdAsWritten() {
+        String bucket = bucket();
+        String parent = "projects/test-project";
+        String id = "undecodable-" + UUID.randomUUID();
+        String log = parent + "/logs/" + id + "%2";
+        sinks.createSink(parent, LogSink.newBuilder().setName(id).setDestination("storage.googleapis.com/" + bucket)
+                .setFilter("logName=\"" + log + "\"").build(), true);
+        try {
+            write(log);
+            List<GcsObjectMeta> objects = storage.listObjects(bucket);
+            assertEquals(1, objects.size());
+            assertTrue(objects.getFirst().getName().startsWith(id + "%2/"), objects.getFirst().getName());
+        } finally {
+            sinks.deleteSink(parent + "/sinks/" + id);
+        }
+    }
+
     @Test
     void billingAccountSinksReceiveOwnedLogsWithoutTreatingBillingLinksAsAncestry() {
         String bucket = bucket();

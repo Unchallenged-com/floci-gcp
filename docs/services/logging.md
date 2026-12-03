@@ -128,6 +128,17 @@ operators and regular expressions, field names are case-sensitive.
 - Request-level `logName`, `resource`, and `labels` are applied to entries that omit them (entry
   labels win over request defaults).
 - Missing `insertId` and `timestamp` are filled in; `receiveTimestamp` is always set to now.
+- Over REST, the request body is the [proto3 JSON](https://protobuf.dev/programming-guides/json/) form of
+  `WriteLogEntriesRequest`: `severity` is a
+  [`LogSeverity`](https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/LogEntry#logseverity) name, in
+  upper case, or its number, and `timestamp` is an RFC 3339 timestamp, stored and listed in UTC. Any other value
+  fails the whole write with `INVALID_ARGUMENT`. A whole-number severity that `LogSeverity` does not list is kept
+  over both transports and compared as a number, since "The effect of using numeric values other than those
+  listed is undefined".
+- A `logName` whose LOG_ID does not URL-decode is accepted, as the reference does not say what Logging does with
+  one: `log_id()` does not match it, and exports name it after the LOG_ID as written. Entries stored before writes
+  checked severities and timestamps are still listed and exported: a severity that is not a level reads as
+  `DEFAULT` and a timestamp that is not RFC 3339 as the epoch.
 - `protoPayload` is kept when its type is `type.googleapis.com/google.cloud.audit.AuditLog`, the payload
   Cloud Audit Logs entries carry, and read back unchanged over both transports and in exports. Filters,
   `ListLogEntries` included, read its fields (see [Routing filters](#routing-filters-and-hierarchy)).

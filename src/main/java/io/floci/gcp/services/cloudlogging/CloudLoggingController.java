@@ -121,7 +121,10 @@ public class CloudLoggingController extends LoggingServiceV2Grpc.LoggingServiceV
     private static StoredLogEntry toStored(LogEntry proto) {
         StoredLogEntry stored = new StoredLogEntry();
         stored.setLogName(emptyToNull(proto.getLogName()));
-        if (proto.getSeverity() != LogSeverity.DEFAULT) {
+        if (proto.getSeverity() == LogSeverity.UNRECOGNIZED) {
+            // "The effect of using numeric values other than those listed is undefined": the number is kept.
+            stored.setSeverity(Integer.toString(proto.getSeverityValue()));
+        } else if (proto.getSeverity() != LogSeverity.DEFAULT) {
             stored.setSeverity(proto.getSeverity().name());
         }
         switch (proto.getPayloadCase()) {
@@ -151,20 +154,10 @@ public class CloudLoggingController extends LoggingServiceV2Grpc.LoggingServiceV
         return stored;
     }
 
-    private static int severityValue(String severity) {
-        if (severity == null) {
-            return LogSeverity.DEFAULT.getNumber();
-        }
-        if (severity.matches("-?[0-9]+")) {
-            return Integer.parseInt(severity);
-        }
-        return LogSeverity.valueOf(severity).getNumber();
-    }
-
     static LogEntry toProto(StoredLogEntry stored) {
         LogEntry.Builder builder = LogEntry.newBuilder()
                 .setLogName(stored.getLogName())
-                .setSeverityValue(severityValue(stored.getSeverity()));
+                .setSeverityValue(StoredLogValues.severity(stored.getSeverity()));
         if (stored.getInsertId() != null) {
             builder.setInsertId(stored.getInsertId());
         }
@@ -209,12 +202,8 @@ public class CloudLoggingController extends LoggingServiceV2Grpc.LoggingServiceV
     }
 
     private static Timestamp fromIso(String iso) {
-        try {
-            Instant instant = Instant.parse(iso);
-            return Timestamp.newBuilder().setSeconds(instant.getEpochSecond()).setNanos(instant.getNano()).build();
-        } catch (Exception e) {
-            return Timestamp.getDefaultInstance();
-        }
+        Instant instant = StoredLogValues.instant(iso);
+        return Timestamp.newBuilder().setSeconds(instant.getEpochSecond()).setNanos(instant.getNano()).build();
     }
 
     private static String emptyToNull(String s) {
