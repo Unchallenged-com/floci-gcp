@@ -436,6 +436,10 @@ when the sink lives in another project.
   `serviceData` gets its type appended, shortened as the audit log table lists it
   (`servicedata_v1_iam` for `google.iam.v1.logging.AuditData`). `operation` keeps its fields
   (`operation.first`, `operation.last`, ...).
+- `httpRequest` and `sourceLocation` keep their fields' names (`httpRequest.status`,
+  `httpRequest.requestMethod`, `sourceLocation.file`, ...), as LogEntry fields do. Their values are those of
+  the entry's proto3 JSON: `status` is `FLOAT`, `requestSize`, `responseSize`, `cacheFillBytes`, `latency`
+  (`"1.500s"`) and `sourceLocation.line` are `STRING`, the cache flags `BOOLEAN`.
 - Schema: the first entries of a table determine its schema, and later entries may add columns.
   An entry whose field changes type, or whose array mixes item types or holds arrays, is written
   instead to `export_errors_YYYYMMDD` (or `export_errors` for partitioned sinks) with `logEntry` (the entry as JSON), `schemaErrorDetail`,
@@ -447,12 +451,12 @@ does not affect other sinks. BigQuery has no IAM enforcement in the emulator, so
 identity needs no `roles/bigquery.dataEditor` grant here. Inserts run under the sink lock; with the
 DuckDB sidecar they add a network round trip to the write.
 
-Deviations: real BigQuery sinks stream in small batches with some latency, store `httpRequest`,
-and email project owners on schema mismatches. The emulator inserts synchronously, does not store
-`httpRequest` or `sourceLocation`, derives the audit columns' types from the values
-like those of `jsonPayload` (a `status.code` is `FLOAT`), and represents `labels` and
-`resource.labels` as `RECORD` columns keyed by label name (the saved documentation does not state
-their shape). Semantics follow
+Deviations: real BigQuery sinks stream in small batches with some latency, and email project owners
+on schema mismatches. The emulator inserts synchronously, derives the audit, `httpRequest` and
+`sourceLocation` columns' types from the values like those of `jsonPayload` (a `status.code` is
+`FLOAT`; the documentation does not give their types), and represents `labels` and `resource.labels`
+as `RECORD` columns keyed by label name (the saved documentation does not state their shape).
+Semantics follow
 [BigQuery routing](https://docs.cloud.google.com/logging/docs/export/bigquery).
 
 ## Log-based metrics

@@ -84,6 +84,12 @@ final class BigQueryLogRows {
         if (entry.getOperation() != null) {
             putKept(row, "operation", value(entry.getOperation(), false));
         }
+        if (entry.getHttpRequest() != null) {
+            putKept(row, "httpRequest", value(entry.getHttpRequest(), false));
+        }
+        if (entry.getSourceLocation() != null) {
+            putKept(row, "sourceLocation", value(entry.getSourceLocation(), false));
+        }
         return row;
     }
 
