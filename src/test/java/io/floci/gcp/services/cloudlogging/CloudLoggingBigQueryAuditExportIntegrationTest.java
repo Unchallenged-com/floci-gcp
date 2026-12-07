@@ -126,6 +126,48 @@ class CloudLoggingBigQueryAuditExportIntegrationTest {
         }
     }
 
+    /**
+     * "For log entry fields that are part of the LogEntry type, the corresponding BigQuery field names are exactly
+     * the same as the log entry fields", httpRequest.status among the examples
+     * (https://cloud.google.com/logging/docs/export/bigquery).
+     */
+    @Test
+    void httpRequestAndSourceLocationLandInColumnsNamedAsTheLogEntryFields() {
+        String id = id("http");
+        String dataset = dataset("test-project", id);
+        String log = PARENT + "/logs/requests";
+        sink(id, "bigquery.googleapis.com/projects/test-project/datasets/" + dataset,
+                "logName=\"" + log + "\" AND labels.run=\"" + id + "\" AND httpRequest.status>=500");
+        try {
+            write(log, Map.of("timestamp", "2026-11-17T10:00:00Z", "labels", Map.of("run", id),
+                    "textPayload", "bad gateway",
+                    "httpRequest", Map.of("requestMethod", "POST", "requestUrl", "https://app.example.com/login",
+                            "status", 502, "requestSize", "2048", "remoteIp", "203.0.113.7", "latency", "1.5s",
+                            "cacheHit", true, "userAgent", "curl/8.5.0"),
+                    "sourceLocation", Map.of("file", "app/main.py", "line", "120", "function", "login")));
+            write(log, Map.of("timestamp", "2026-11-17T10:00:01Z", "labels", Map.of("run", id),
+                    "httpRequest", Map.of("requestMethod", "GET", "status", 200)));
+            String table = "requests_" + DAY;
+
+            JsonPath schema = given().get(tableUrl("test-project", dataset, table)).then().statusCode(200)
+                    .extract().jsonPath();
+            List<String> top = schema.getList("schema.fields.name");
+            assertTrue(top.containsAll(List.of("httpRequest", "sourceLocation")), top.toString());
+            List<String> http = schema.getList("schema.fields.find { it.name == 'httpRequest' }.fields.name");
+            assertTrue(http.containsAll(List.of("requestMethod", "requestUrl", "status", "requestSize", "remoteIp",
+                    "latency", "cacheHit", "userAgent")), http.toString());
+
+            JsonPath row = query("SELECT httpRequest.requestMethod, httpRequest.requestUrl, httpRequest.remoteIp, "
+                    + "httpRequest.requestSize, httpRequest.latency, httpRequest.userAgent, sourceLocation.file, "
+                    + "sourceLocation.line, sourceLocation.function, CAST(httpRequest.status AS INT64) AS status "
+                    + "FROM `test-project." + dataset + "." + table + "` WHERE httpRequest.cacheHit IS TRUE");
+            assertEquals(List.of("POST", "https://app.example.com/login", "203.0.113.7", "2048", "1.500s",
+                    "curl/8.5.0", "app/main.py", "120", "login", "502"), row.getList("rows[0].f.v"));
+        } finally {
+            deleteSink(id);
+        }
+    }
+
     private static String id(String prefix) {
         return prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
     }
