@@ -19,6 +19,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -41,7 +44,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class CloudLoggingListPagingIntegrationTest {
     private static final String PARENT = "projects/test-project";
-    private static final String SAME_INSTANT = "2026-11-21T10:00:00Z";
+    // Recent, so that the _Default bucket's 30-day retention keeps the entries listed whatever the day.
+    private static final Instant SAME_INSTANT = Instant.now().truncatedTo(ChronoUnit.SECONDS).minus(Duration.ofHours(1));
 
     @TestHTTPResource
     URI endpoint;
@@ -92,7 +96,7 @@ class CloudLoggingListPagingIntegrationTest {
     void restEntriesWithEqualTimestampsAreReturnedInInsertIdOrder() {
         List<Map<String, Object>> entries = new ArrayList<>();
         for (String insertId : List.of("c", "a", "b")) {
-            entries.add(Map.of("insertId", insertId, "timestamp", SAME_INSTANT, "textPayload", insertId));
+            entries.add(Map.of("insertId", insertId, "timestamp", SAME_INSTANT.toString(), "textPayload", insertId));
         }
         given().urlEncodingEnabled(false).contentType("application/json")
                 .body(Map.of("logName", log, "resource", Map.of("type", "global"), "entries", entries))
@@ -130,7 +134,7 @@ class CloudLoggingListPagingIntegrationTest {
 
     @Test
     void grpcEntriesWithEqualTimestampsAreReturnedInInsertIdOrder() {
-        Timestamp instant = Timestamp.newBuilder().setSeconds(1_795_254_400L).build();
+        Timestamp instant = Timestamp.newBuilder().setSeconds(SAME_INSTANT.getEpochSecond()).build();
         List<LogEntry> entries = new ArrayList<>();
         for (String insertId : List.of("c", "a", "b")) {
             entries.add(LogEntry.newBuilder().setInsertId(insertId).setTimestamp(instant)
