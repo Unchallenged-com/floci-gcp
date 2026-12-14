@@ -3,6 +3,7 @@ package io.floci.gcp.services.iam;
 import com.google.cloud.audit.AuthorizationInfo.PermissionType;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.JsonNodes;
+import io.floci.gcp.core.common.ProjectNumbers;
 import io.floci.gcp.core.common.ProjectRegistry;
 import io.floci.gcp.services.iam.authorization.AuditRequest;
 import io.floci.gcp.services.iam.authorization.AuditedMethod;
@@ -30,6 +31,8 @@ public class IamServiceAccountAuthorizationAdapter implements IamAuthorizationAd
 
     private static final String SERVICE = "iam.googleapis.com";
     private static final String CREDENTIALS_SERVICE = "iamcredentials.googleapis.com";
+    private static final String DEFAULT_COMPUTE_ACCOUNT = "-compute@developer.gserviceaccount.com";
+    private static final String ACCOUNT_DOMAIN = ".iam.gserviceaccount.com";
     private static final Set<String> SERVICE_ACCOUNT_ADMIN = Set.of(
             "iam.serviceAccounts.create", "iam.serviceAccounts.delete", "iam.serviceAccounts.disable",
             "iam.serviceAccounts.enable", "iam.serviceAccounts.get", "iam.serviceAccounts.getIamPolicy",
@@ -350,6 +353,30 @@ public class IamServiceAccountAuthorizationAdapter implements IamAuthorizationAd
         return Optional.of(new AuditedMethod(SERVICE, methodName, resourceName, "projects/" + project,
                 "service_account", labels, audited, "SetIAMPolicy".equals(method) ? accountName : null,
                 Map.of("name", resourceName, "type", SERVICE + type), permissionType));
+    }
+
+    /**
+     * {@code iam.serviceAccounts.actAs} on a service account that a resource of {@code project} runs as, checked
+     * against the account's own policy, then its project's
+     * (https://docs.cloud.google.com/iam/docs/service-accounts-actas). An empty email names the project's Compute
+     * Engine default service account. An account placed in no project, which is neither a Compute Engine default
+     * account nor one of {@code *.iam.gserviceaccount.com}, is checked against no policy.
+     */
+    public static IamPermissionCheck actAs(String project, String email) {
+        String number = ProjectNumbers.of(project);
+        String account = email.isEmpty() ? number + DEFAULT_COMPUTE_ACCOUNT : email;
+        String owner;
+        if (account.endsWith(DEFAULT_COMPUTE_ACCOUNT)) {
+            String accountNumber = account.substring(0, account.length() - DEFAULT_COMPUTE_ACCOUNT.length());
+            owner = accountNumber.equals(number) ? project : accountNumber;
+        } else if (account.endsWith(ACCOUNT_DOMAIN) && account.indexOf('@') > 0) {
+            owner = account.substring(account.indexOf('@') + 1, account.length() - ACCOUNT_DOMAIN.length());
+        } else {
+            owner = "-";
+        }
+        String name = "projects/" + owner + "/serviceAccounts/" + account;
+        return new IamPermissionCheck("iam.serviceAccounts.actAs",
+                IamResource.projectChild(SERVICE, "ServiceAccount", name, name));
     }
 
     @Override

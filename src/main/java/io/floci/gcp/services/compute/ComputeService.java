@@ -15,6 +15,7 @@ import io.floci.gcp.services.compute.model.ComputeProject;
 import io.floci.gcp.services.iam.IamPolicyCodec;
 import io.floci.gcp.services.iam.IamPrincipal;
 import io.floci.gcp.services.iam.IamService;
+import io.floci.gcp.services.iam.IamServiceAccountAuthorizationAdapter;
 import io.floci.gcp.services.iam.authorization.IamAuthorizationService;
 import io.floci.gcp.services.iam.authorization.IamPermissionCheck;
 import io.floci.gcp.services.iam.model.StoredPolicy;
@@ -574,7 +575,9 @@ public class ComputeService {
     private Optional<ObjectNode> serviceAccountRefusal(Context c, ObjectNode instance) {
         if (!c.collection().equals("instances")) { return Optional.empty(); }
         for (JsonNode account : instance.path("serviceAccounts")) {
-            IamPermissionCheck check = iamAdapter.actAs(c.project, JsonNodes.text(account.path("email"), ""));
+            String email = JsonNodes.text(account.path("email"), "");
+            IamPermissionCheck check = IamServiceAccountAuthorizationAdapter.actAs(c.project,
+                    email.equals("default") ? "" : email);
             Optional<IamPrincipal> caller = authorization.currentRefusal(iamAdapter, check);
             if (caller.isPresent()) {
                 ObjectNode error = object().put("httpErrorStatusCode", 400).put("httpErrorMessage", "BAD REQUEST");
