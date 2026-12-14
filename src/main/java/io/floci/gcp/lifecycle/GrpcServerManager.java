@@ -91,10 +91,11 @@ public class GrpcServerManager {
             String ct = ctx.request().getHeader("Content-Type");
             if (ct != null && ct.startsWith("application/grpc")) {
                 long start = System.currentTimeMillis();
-                String remoteAddr = ctx.request().remoteAddress() != null ? ctx.request().remoteAddress().host() : "-";
+                String clientAddress = ClientAddress.of(ctx.request());
+                String remoteAddr = clientAddress != null ? clientAddress : "-";
                 // The Vert.x gRPC bridge forwards stream resets, but not a closed TCP connection.
                 Context.CancellableContext callContext = Context.current()
-                        .withValue(ClientAddress.GRPC, ClientAddress.of(ctx.request())).withCancellation();
+                        .withValue(ClientAddress.GRPC, clientAddress).withCancellation();
                 ctx.request().response().closeHandler(v ->
                         callContext.cancel(Status.CANCELLED.withDescription("HTTP connection closed").asException()));
                 ctx.request().response().endHandler(v -> {
