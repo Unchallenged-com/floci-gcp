@@ -16,6 +16,9 @@ public class StoredServiceAccountKey {
     private String publicKeyData;
     private String validAfterTime;
     private String validBeforeTime;
+    // Proto3 JSON omits a false bool, so real IAM returns "disabled" only for a disabled key.
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT)
+    private boolean disabled;
 
     public StoredServiceAccountKey() {}
 
@@ -45,4 +48,7 @@ public class StoredServiceAccountKey {
 
     public String getValidBeforeTime() { return validBeforeTime; }
     public void setValidBeforeTime(String validBeforeTime) { this.validBeforeTime = validBeforeTime; }
+
+    public boolean isDisabled() { return disabled; }
+    public void setDisabled(boolean disabled) { this.disabled = disabled; }
 }

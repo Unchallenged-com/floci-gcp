@@ -764,7 +764,7 @@ public class IamService {
     /**
      * The public parts of the keys that sign for the account with this email at {@code now}, by key ID:
      * its valid user-managed keys and, once it has signed, its Google-managed key. Empty when no such
-     * account exists. A deleted key verifies nothing. The account and its keys are read under the lock
+     * account exists. A deleted or disabled key verifies nothing. The account and its keys are read under the lock
      * that deleting and creating the account take, so the keys are those of the account whose unique ID
      * is returned with them.
      */
@@ -783,7 +783,7 @@ public class IamService {
                 boolean valid = (key.getValidAfterTime() == null
                         || !now.isBefore(Instant.parse(key.getValidAfterTime())))
                         && (key.getValidBeforeTime() == null || now.isBefore(Instant.parse(key.getValidBeforeTime())));
-                if (valid && key.getPublicKeyData() != null) {
+                if (valid && !key.isDisabled() && key.getPublicKeyData() != null) {
                     keys.put(key.getKeyId(), publicKey(key.getPublicKeyData()));
                 }
             }
@@ -829,12 +829,41 @@ public class IamService {
         stale.forEach(keyStore::delete);
     }
 
+    /**
+     * Under the account lock that {@link #setKeyDisabled} holds, so a key deleted while it is being disabled or
+     * enabled is not stored again.
+     */
     public void deleteKey(String project, String emailOrId, String keyId) {
         ServiceAccountRef ref = resolve(project, emailOrId);
         String storageKey = keyStorageKey(ref.project(), ref.email(), keyId);
-        keyStore.get(storageKey).orElseThrow(() -> missingKey(project, emailOrId, keyId));
-        keyStore.delete(storageKey);
+        withPolicyLocks(accountPolicyResources(ref.project(), ref.email()), () -> {
+            keyStore.get(storageKey).orElseThrow(() -> missingKey(project, emailOrId, keyId));
+            keyStore.delete(storageKey);
+            return null;
+        });
         LOG.debugf("deleteKey project=%s email=%s keyId=%s", ref.project(), ref.email(), keyId);
+    }
+
+    /**
+     * IAM v1 {@code serviceAccounts.keys.disable} and {@code enable}. "Disabling a service account key prevents
+     * you from using the key to authenticate with Google APIs", and "does not revoke short-lived credentials
+     * that were issued based on the key" (https://docs.cloud.google.com/iam/docs/keys-disable-enable), so only
+     * {@link #publicKeys} reads the flag.
+     */
+    public void setKeyDisabled(String project, String emailOrId, String keyId, boolean disabled) {
+        ServiceAccountRef ref = resolve(project, emailOrId);
+        String storageKey = keyStorageKey(ref.project(), ref.email(), keyId);
+        withPolicyLocks(accountPolicyResources(ref.project(), ref.email()), () -> {
+            StoredServiceAccountKey key = keyStore.get(storageKey)
+                    .orElseThrow(() -> missingKey(project, emailOrId, keyId));
+            if (key.isDisabled() != disabled) {
+                key.setDisabled(disabled);
+                keyStore.put(storageKey, key);
+            }
+            return null;
+        });
+        LOG.debugf("setKeyDisabled project=%s email=%s keyId=%s disabled=%s", ref.project(), ref.email(), keyId,
+                disabled);
     }
 
     /** As documented for {@code projects/-/serviceAccounts/{account}/keys/{KEY_ID}} in iam-v1. */
