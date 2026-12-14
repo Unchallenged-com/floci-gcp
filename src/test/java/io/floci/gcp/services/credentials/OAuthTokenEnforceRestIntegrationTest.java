@@ -98,6 +98,43 @@ class OAuthTokenEnforceRestIntegrationTest {
         invalidGrant(exchange("/token", assertion), OAuthTokenService.INVALID_SIGNATURE);
     }
 
+    // https://docs.cloud.google.com/iam/docs/keys-disable-enable: "Disabling a service account key prevents you
+    // from using the key to authenticate with Google APIs", and "You can enable a disabled key at any time".
+    // Google's JWT error codes table gives invalid_grant "Invalid JWT Signature." for a key that "has been
+    // deleted, disabled, or has expired".
+    @Test
+    void jwtSignedWithADisabledKeyIsAnInvalidGrantUntilTheKeyIsEnabled() throws Exception {
+        KeyFile key = createKey(email);
+        String assertion = assertion(key, claims(key.email(), AUDIENCE, 0, 3600), "RS256", key.keyId());
+        KeyFile other = createKey(email);
+
+        setKeyDisabled(key, true);
+
+        invalidGrant(exchange("/token", assertion), OAuthTokenService.INVALID_SIGNATURE);
+        exchange("/token", assertion(other, claims(other.email(), AUDIENCE, 0, 3600), "RS256", other.keyId()))
+                .then().statusCode(200);
+
+        setKeyDisabled(key, false);
+
+        exchange("/token", assertion).then().statusCode(200);
+    }
+
+    // "Disabling a service account key does not revoke short-lived credentials that were issued based on the
+    // key." (https://docs.cloud.google.com/iam/docs/keys-disable-enable)
+    @Test
+    void tokensIssuedBeforeTheKeyIsDisabledStayValid() throws Exception {
+        KeyFile key = createKey(email);
+        String token = exchange("/token", assertion(key, claims(key.email(), AUDIENCE, 0, 3600), "RS256",
+                key.keyId())).then().statusCode(200).extract().path("access_token");
+        grant("projects/" + project, "roles/iam.serviceAccountAdmin", email);
+
+        setKeyDisabled(key, true);
+
+        given().header("Authorization", "Bearer " + token)
+                .when().get("/v1/projects/" + project + "/serviceAccounts/" + email)
+                .then().statusCode(200).body("email", equalTo(email));
+    }
+
     @Test
     void jwtOfADeletedAccountIsAnInvalidGrant() throws Exception {
         KeyFile key = createKey(email);
@@ -450,6 +487,14 @@ class OAuthTokenEnforceRestIntegrationTest {
                 .formParam("grant_type", OAuthTokenService.JWT_BEARER_GRANT_TYPE)
                 .formParam("assertion", assertion)
                 .when().post(path);
+    }
+
+    // Anonymous callers are not evaluated in enforce mode, so the test acts as the administrator through REST.
+    private void setKeyDisabled(KeyFile key, boolean disabled) {
+        given().contentType("application/json").body(Map.of())
+                .when().post("/v1/projects/" + project + "/serviceAccounts/" + email + "/keys/" + key.keyId()
+                        + (disabled ? ":disable" : ":enable"))
+                .then().statusCode(200);
     }
 
     private static void badRequest(Response response) {

@@ -22,6 +22,8 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasKey;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.startsWith;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -505,6 +507,33 @@ class IamServiceAccountEnforcementIntegrationTest {
                 .when().post(accountPath + ":enable")
                 .then().statusCode(200);
         assertFalse(iam.getServiceAccount(project, targetEmail).isDisabled());
+    }
+
+    @Test
+    void keyDisableAndEnableRequireTheirPermissions() {
+        iam.createServiceAccount(project, "target", "target", "");
+        String keyId = iam.createKey(project, "target").getKeyId();
+        String keyPath = "/v1/projects/" + project + "/serviceAccounts/" + targetEmail + "/keys/" + keyId;
+        setPolicy("projects/" + project + "/serviceAccounts/" + targetEmail, "roles/iam.serviceAccountAdmin",
+                callerEmail, null);
+        for (String method : List.of("disable", "enable")) {
+            given().header("Authorization", callerAuthorization).contentType("application/json").body(Map.of())
+                    .when().post(keyPath + ":" + method)
+                    .then().statusCode(403).body("error.status", equalTo("PERMISSION_DENIED"));
+        }
+        given().when().get(keyPath).then().statusCode(200).body("$", not(hasKey("disabled")));
+
+        setPolicy("projects/" + project + "/serviceAccounts/" + targetEmail, "roles/iam.serviceAccountKeyAdmin",
+                callerEmail, null);
+
+        given().header("Authorization", callerAuthorization).contentType("application/json").body(Map.of())
+                .when().post(keyPath + ":disable")
+                .then().statusCode(200);
+        given().when().get(keyPath).then().statusCode(200).body("disabled", equalTo(true));
+        given().header("Authorization", callerAuthorization).contentType("application/json").body(Map.of())
+                .when().post(keyPath + ":enable")
+                .then().statusCode(200);
+        given().when().get(keyPath).then().statusCode(200).body("$", not(hasKey("disabled")));
     }
 
     private void setPolicy(String resource, String role, String member, String expression) {

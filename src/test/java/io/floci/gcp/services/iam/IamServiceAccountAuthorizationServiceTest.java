@@ -78,6 +78,8 @@ class IamServiceAccountAuthorizationServiceTest {
                 new Route("get", "/target/keys", "iam.serviceAccountKeys.list", account),
                 new Route("get", "/target/keys/k", "iam.serviceAccountKeys.get", account + "/keys/k"),
                 new Route("delete", "/target/keys/k", "iam.serviceAccountKeys.delete", account + "/keys/k"),
+                new Route("post", "/target/keys/k:disable", "iam.serviceAccountKeys.disable", account + "/keys/k"),
+                new Route("post", "/target/keys/k:enable", "iam.serviceAccountKeys.enable", account + "/keys/k"),
                 new Route("post", "/target:getIamPolicy", "iam.serviceAccounts.getIamPolicy", account),
                 new Route("getIamPolicy", "/target", "iam.serviceAccounts.getIamPolicy", account),
                 new Route("post", "/target:setIamPolicy", "iam.serviceAccounts.setIamPolicy", account),
@@ -169,6 +171,16 @@ class IamServiceAccountAuthorizationServiceTest {
         assertFalse(roles.grants("roles/editor", "iam.serviceAccounts.setIamPolicy"));
         assertFalse(roles.grants("roles/viewer", "iam.serviceAccounts.create"));
         assertFalse(roles.grants("roles/iam.serviceAccountAdmin", "iam.serviceAccountKeys.create"));
+        // https://docs.cloud.google.com/iam/docs/roles-permissions/iam lists iam.serviceAccountKeys.disable and
+        // enable in Service Account Key Admin, and https://docs.cloud.google.com/iam/docs/keys-disable-enable
+        // says "IAM basic roles also contain permissions to manage service account keys".
+        for (String permission : List.of("iam.serviceAccountKeys.disable", "iam.serviceAccountKeys.enable")) {
+            assertTrue(roles.grants("roles/iam.serviceAccountKeyAdmin", permission));
+            assertTrue(roles.grants("roles/editor", permission));
+            assertTrue(roles.grants("roles/owner", permission));
+            assertFalse(roles.grants("roles/viewer", permission));
+            assertFalse(roles.grants("roles/iam.serviceAccountAdmin", permission));
+        }
     }
 
     @Test
