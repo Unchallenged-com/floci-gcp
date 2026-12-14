@@ -7,7 +7,7 @@ The global-interceptor annotation also covers Quarkus-managed registrations.
 An annotation alone does not cover the dynamically bound controllers.
 
 Resource Manager projects, Cloud Billing project billing-info reads, Cloud Run v2 services and revisions, Secret Manager
-secrets and versions, Pub/Sub, Cloud Scheduler jobs, Cloud Logging project and organization
+secrets and versions, Pub/Sub, Cloud Scheduler jobs, Compute Engine, Cloud Logging project and organization
 sink management, Firebase Auth accounts, IAM service-account/key management and direct access-token
 issuance, IAM project and organization custom-role management, and GCS bucket/object
 operations are integrated. Bindings to stored custom roles grant their `includedPermissions`
@@ -245,6 +245,20 @@ assertions, observed Pub/Sub delivery after permitted/denied runs, JSON null
 normalization, domain-scoped project names, and disabled-mode controls. The compatibility workflow includes it
 in the isolated enforcing native run. See the [Scheduler inventory](services/scheduler.md#iam-enforcement)
 for local condition semantics and unsupported targets.
+
+### Compute Engine evidence
+
+- The [Compute v1 REST reference](https://docs.cloud.google.com/compute/docs/reference/rest/v1): each method's
+  permission, `compute.{collection}.{verb}`.
+- [Creating a VM instance](https://docs.cloud.google.com/compute/docs/instances/create-start-instance#required-permissions)
+  for the permissions `instances.insert` checks for the fields it sets.
+- The role metadata of the IAM roles API for the predefined Compute roles and the basic roles.
+- Denials recorded from 2024 on: `Required 'compute.instances.get' permission for
+  'projects/.../zones/us-east4-a/instances/...'` and, for an insert, `Required 'compute.instances.create'
+  permission for 'projects/.../zones/us-east1-b/instances/...'`, which names the instance being created.
+
+`ComputeIamAuthorizationAdapterServiceTest` covers the method mapping, the insert checks and the role slices;
+`ComputeIamEnforceIntegrationTest` covers a removed binding, a disk policy and filtered `testIamPermissions`.
 
 ### Firebase Auth evidence
 

@@ -52,8 +52,8 @@ strings of at most 256 KiB, and keys must be unique. The other project methods
 (usage export, default network tier, Shared VPC, moves) are unsupported.
 
 Public interfaces follow the [Compute REST reference](https://docs.cloud.google.com/compute/docs/reference/rest/v1).
-Credential acceptance retains the emulator's existing auth bypass; resource
-isolation is not IAM enforcement.
+Credential acceptance retains the emulator's existing auth bypass unless IAM enforcement is on
+([IAM enforcement](#iam-enforcement)).
 
 ## IAM policies
 
@@ -64,9 +64,55 @@ and `etag`, and a stale `etag` fails with 409. A numeric ID reaches the same pol
 the resource name. Deleting a resource deletes its policy, including a boot disk removed
 with its instance, so a recreated name starts empty.
 
-Policies are stored but not enforced: Compute calls are never denied because of them, and
-`testIamPermissions` returns every permission requested. Public images have no policies:
-these methods return 403 on them. Other collections return 501.
+Public images have no policies: these methods return 403 on them. Other collections return 501.
+
+### IAM enforcement
+
+With `floci-gcp.services.iam.authorization-mode=enforce`, REST requests made with emulator-issued
+service-account or federated credentials evaluate the allow policies of the resource they name and of its
+project before the call runs; `testIamPermissions` then returns only the permissions the caller holds.
+Disabled mode, the default, stores policies without evaluating them. Anonymous and external credentials are
+not evaluated, as on the other enforced services.
+
+Each method checks `compute.{collection}.{verb}`, as its
+[REST reference](https://docs.cloud.google.com/compute/docs/reference/rest/v1) names it:
+
+| Method | Permission | Target |
+|--------|------------|--------|
+| get | `get` | The resource |
+| list, aggregatedList | `list` | The project |
+| insert | `create` | The project, named as the resource it creates |
+| delete | `delete` | The resource |
+| patch, update | `update` | The resource |
+| setLabels and the other custom methods | the method's name (`start`, `stop`, `setMetadata`, `attachDisk`...) | The resource |
+| getIamPolicy, setIamPolicy | `getIamPolicy`, `setIamPolicy` | The resource |
+| `serialPort` | `compute.instances.getSerialPortOutput` | The instance |
+| images `getFromFamily` | `compute.images.getFromFamily` | The project |
+| operations `get`, `wait`, `list`, `delete` | `compute.{zone,region,global}Operations.{get,list,delete}` | The operation or the project |
+| projects `get`, `setCommonInstanceMetadata` | `compute.projects.get`, `compute.projects.setCommonInstanceMetadata` | The project |
+
+Global and regional collections check their own permissions: `compute.globalAddresses.*`,
+`compute.globalForwardingRules.*`, `compute.globalNetworkEndpointGroups.*`, `compute.regionHealthChecks.*`,
+`compute.regionBackendServices.*`, `compute.regionUrlMaps.*`, `compute.regionTargetHttpProxies.*` and
+`compute.regionNetworkEndpointGroups.*`. `instances.insert` also checks what
+[creating a VM](https://docs.cloud.google.com/compute/docs/instances/create-start-instance#required-permissions)
+requires for the fields it sets: `compute.disks.create` on the project for a new disk,
+`compute.images.useReadOnly` on a custom image, `compute.snapshots.useReadOnly` on a snapshot,
+`compute.disks.use` or `compute.disks.useReadOnly` on an existing disk, `compute.subnetworks.use` and
+`compute.subnetworks.useExternalIp` on the subnet (`compute.networks.use` and
+`compute.networks.useExternalIp` on the project without one), `compute.instances.setMetadata` on the project,
+and `compute.instances.setTags`, `setLabels` and `setServiceAccount` on the instance. It does not check
+`iam.serviceAccounts.actAs` on the instance's service account. Public images are readable by every caller.
+
+Instances, disks, images, snapshots, subnetworks and resource policies have policies of their own; the other
+resources inherit their project's. A resource named by its numeric ID is checked against its project's policy
+only. A denied call answers `403 PERMISSION_DENIED` with Compute Engine's message, `Required '{permission}'
+permission for '{resource}'`, and the legacy `forbidden` reason. Methods Floci does not serve fail closed for
+evaluated callers.
+
+Predefined roles are restricted to the permissions above, from the role metadata of the IAM roles API:
+`roles/compute.admin`, `instanceAdmin.v1`, `instanceAdmin`, `viewer`, `networkAdmin`, `networkUser`,
+`networkViewer`, `securityAdmin`, `storageAdmin`, `loadBalancerAdmin` and `imageUser`, and the basic roles.
 
 ## Machine types
 
