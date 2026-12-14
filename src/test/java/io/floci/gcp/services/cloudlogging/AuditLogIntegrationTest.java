@@ -112,6 +112,49 @@ class AuditLogIntegrationTest {
     }
 
     @Test
+    void keyDisableAndEnableWriteAdminActivityEntries() {
+        String project = project();
+        String account = "/v1/projects/" + project + "/serviceAccounts/signer@" + project + ".iam.gserviceaccount.com";
+        String uniqueId = given().contentType("application/json").body(Map.of("accountId", "signer"))
+                .when().post("/v1/projects/" + project + "/serviceAccounts").then().statusCode(200)
+                .extract().path("uniqueId");
+        String keyName = given().contentType("application/json").body(Map.of())
+                .when().post(account + "/keys").then().statusCode(200).extract().path("name");
+        String keyId = keyName.substring(keyName.lastIndexOf('/') + 1);
+        given().urlEncodingEnabled(false).contentType("application/json").body(Map.of())
+                .when().post("/v1/" + keyName + ":disable").then().statusCode(200);
+        given().urlEncodingEnabled(false).contentType("application/json").body(Map.of())
+                .when().post("/v1/projects/-/serviceAccounts/signer@" + project + ".iam.gserviceaccount.com/keys/"
+                        + keyId + ":enable").then().statusCode(200);
+
+        List<Map<String, Object>> entries = activity(project);
+        assertEquals(List.of("google.iam.admin.v1.CreateServiceAccount", "google.iam.admin.v1.CreateServiceAccountKey",
+                "google.iam.admin.v1.DisableServiceAccountKey", "google.iam.admin.v1.EnableServiceAccountKey"),
+                entries.stream().map(entry -> payload(entry).getString("methodName")).toList());
+        String resourceName = "projects/-/serviceAccounts/" + uniqueId + "/keys/" + keyId;
+        for (String action : List.of("Disable", "Enable")) {
+            Map<String, Object> entry = entries.get(action.equals("Disable") ? 2 : 3);
+            JsonPath audit = payload(entry);
+            assertEquals("iam.googleapis.com", audit.getString("serviceName"));
+            assertEquals(resourceName, audit.getString("resourceName"));
+            assertEquals("iam.serviceAccountKeys." + action.toLowerCase(), audit.getString("authorizationInfo[0].permission"));
+            assertEquals(resourceName, audit.getString("authorizationInfo[0].resource"));
+            assertEquals("ADMIN_WRITE", audit.getString("authorizationInfo[0].permissionType"));
+            assertEquals(Map.of("name", resourceName, "type", "iam.googleapis.com/ServiceAccountKey"),
+                    audit.getMap("authorizationInfo[0].resourceAttributes"));
+            assertEquals("type.googleapis.com/google.iam.admin.v1." + action + "ServiceAccountKeyRequest",
+                    audit.getString("request.'@type'"));
+            JsonPath logged = new JsonPath(toJson(entry));
+            assertEquals("NOTICE", logged.getString("severity"));
+            assertEquals("service_account", logged.getString("resource.type"));
+            assertEquals(Map.of("email_id", "signer@" + project + ".iam.gserviceaccount.com", "project_id", project,
+                    "unique_id", uniqueId), logged.getMap("resource.labels"));
+        }
+        assertEquals(keyName, payload(entries.get(2)).getString("request.name"));
+        assertEquals(keyName, payload(entries.get(3)).getString("request.name"));
+    }
+
+    @Test
     void projectPolicyChangesRecordTheirBindingDeltas() {
         String project = project();
         String base = "/v1/projects/" + project;
