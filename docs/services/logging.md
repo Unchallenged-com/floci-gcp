@@ -597,9 +597,20 @@ QUARKUS_HTTP_PROXY_TRUSTED_PROXIES=10.0.0.5   # the proxy's address or range
 ```
 
 Quarkus takes the first address in `X-Forwarded-For`, so the proxy must set the header to the address of its own
-client, replacing any the client sent (nginx's `proxy_set_header X-Forwarded-For $remote_addr`). With
-[TLS](../configuration/advanced/tls.md) enabled, connections reach Quarkus through floci-gcp's TLS proxy, so the
-peer is the loopback address.
+client, replacing any the client sent (nginx's `proxy_set_header X-Forwarded-For $remote_addr`).
+
+With [TLS](../configuration/advanced/tls.md) enabled, every connection reaches Quarkus from floci-gcp's TLS proxy
+on loopback, and `callerIp` is the address of the client the TLS proxy accepted. Quarkus checks the forwarding
+headers against the loopback address it sees, so behind a reverse proxy, list the loopback addresses too:
+
+```bash
+QUARKUS_HTTP_PROXY_TRUSTED_PROXIES=127.0.0.1,[::1],10.0.0.5
+```
+
+The address Quarkus takes from the headers is then `callerIp` only when the TLS proxy's client is one that
+`trusted-proxies` names, by address, address and port, or CIDR range (a host name names none of them); any other
+client keeps its own address, whatever header it sends. Without `trusted-proxies`, Quarkus trusts every proxy, and
+every client's header counts.
 
 ### Data Access
 

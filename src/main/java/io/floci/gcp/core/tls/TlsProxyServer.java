@@ -3,6 +3,7 @@ package io.floci.gcp.core.tls;
 import io.floci.gcp.config.EmulatorConfig;
 import io.quarkus.runtime.Quarkus;
 import io.quarkus.runtime.Startup;
+import io.vertx.core.AsyncResult;
 import io.vertx.core.Handler;
 import io.vertx.core.Vertx;
 import io.vertx.core.net.NetClient;
@@ -22,6 +23,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * A TCP proxy server that enables HTTP and HTTPS on the same port.
@@ -45,6 +48,10 @@ import java.util.concurrent.TimeoutException;
  * binding 443 lets those clients reach floci-gcp. The extra binding is skipped when the port
  * is {@code 0} or equals the public port.
  *
+ * <p>Each client the proxy accepts is registered in {@link ProxyPeerAddresses} under the proxy's own connection
+ * to Quarkus, before any of its bytes reach Quarkus, until both directions of the pipe have ended: Quarkus sees
+ * every relayed connection come from loopback, and the registry gives the client's address back.
+ *
  * <p>This bean is only active when {@code floci-gcp.tls.enabled=true}. When TLS is disabled,
  * Quarkus serves HTTP directly on the public port and this proxy is not started.
  */
@@ -62,6 +69,7 @@ public class TlsProxyServer {
 
     private final Vertx vertx;
     private final EmulatorConfig config;
+    private final ProxyPeerAddresses peers;
     private final int httpBackendPort;
     private final int httpsBackendPort;
     private final List<NetServer> proxyServers = new ArrayList<>();
@@ -69,14 +77,21 @@ public class TlsProxyServer {
     private NetClient client;
 
     @Inject
-    public TlsProxyServer(Vertx vertx, EmulatorConfig config) {
-        this(vertx, config, HTTP_BACKEND_PORT, HTTPS_BACKEND_PORT);
+    public TlsProxyServer(Vertx vertx, EmulatorConfig config, ProxyPeerAddresses peers) {
+        this(vertx, config, HTTP_BACKEND_PORT, HTTPS_BACKEND_PORT, peers);
     }
 
     /** Visible for testing — lets tests point the proxy at backends on non-default ports. */
     TlsProxyServer(Vertx vertx, EmulatorConfig config, int httpBackendPort, int httpsBackendPort) {
+        this(vertx, config, httpBackendPort, httpsBackendPort, new ProxyPeerAddresses());
+    }
+
+    /** Visible for testing: {@code peers} is the registry the proxy records its clients in. */
+    TlsProxyServer(Vertx vertx, EmulatorConfig config, int httpBackendPort, int httpsBackendPort,
+                   ProxyPeerAddresses peers) {
         this.vertx = vertx;
         this.config = config;
+        this.peers = peers;
         this.httpBackendPort = httpBackendPort;
         this.httpsBackendPort = httpsBackendPort;
         startIfTlsEnabled();
@@ -164,6 +179,9 @@ public class TlsProxyServer {
                 client.connect(backendPort, "127.0.0.1").onComplete(ar -> {
                     if (ar.succeeded()) {
                         NetSocket backSocket = ar.result();
+                        // Registered before Quarkus can read a byte of the connection.
+                        Handler<AsyncResult<Void>> unregister = unregisterWhenBothEnd(peers.register(
+                                backSocket.localAddress(), backSocket.remoteAddress(), frontSocket.remoteAddress()));
 
                         // Send the initial buffer that we already read
                         backSocket.write(buffer);
@@ -171,9 +189,11 @@ public class TlsProxyServer {
                         // Bi-directional pipe — pipeTo handles end-of-stream
                         // propagation and will resume the paused frontSocket.
                         frontSocket.pipeTo(backSocket).onFailure(err ->
-                                LOG.debugv("TLS proxy: pipe front→back failed: {0}", err.getMessage()));
+                                LOG.debugv("TLS proxy: pipe front→back failed: {0}", err.getMessage()))
+                                .onComplete(unregister);
                         backSocket.pipeTo(frontSocket).onFailure(err ->
-                                LOG.debugv("TLS proxy: pipe back→front failed: {0}", err.getMessage()));
+                                LOG.debugv("TLS proxy: pipe back→front failed: {0}", err.getMessage()))
+                                .onComplete(unregister);
                     } else {
                         LOG.warnv("TLS proxy: failed to connect to backend port {0}: {1}",
                                 String.valueOf(backendPort), ar.cause().getMessage());
@@ -184,6 +204,20 @@ public class TlsProxyServer {
 
             // Resume to receive the first buffer
             frontSocket.resume();
+        };
+    }
+
+    /**
+     * Runs {@code unregister} once both pipes of a connection have ended, or as soon as one fails: until then,
+     * Quarkus may still be reading what the client sent.
+     */
+    private static Handler<AsyncResult<Void>> unregisterWhenBothEnd(Runnable unregister) {
+        AtomicInteger open = new AtomicInteger(2);
+        AtomicBoolean done = new AtomicBoolean();
+        return result -> {
+            if ((result.failed() || open.decrementAndGet() == 0) && done.compareAndSet(false, true)) {
+                unregister.run();
+            }
         };
     }
 

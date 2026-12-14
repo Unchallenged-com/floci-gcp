@@ -45,6 +45,13 @@ raw TCP pipe, so both transports are handled:
 - **gRPC over TLS** opens with a ClientHello, reaches the HTTPS backend, and Quarkus negotiates
   `h2` over ALPN.
 
+### Client addresses
+
+Every connection reaches Quarkus from the proxy, on loopback. The proxy records the client it
+accepted for each connection it relays, so the audit log's `callerIp` is that client's address,
+not loopback; see [Caller address](../../services/logging.md#caller-address) for a reverse proxy
+in front of floci-gcp.
+
 ### Port 443
 
 The proxy also binds `443` by default, because GCP SDKs and `gcloud` assume HTTPS on the
