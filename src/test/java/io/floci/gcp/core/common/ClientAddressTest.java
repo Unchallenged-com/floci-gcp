@@ -56,6 +56,19 @@ class ClientAddressTest {
         }
     }
 
+    @Test
+    void thePeerIsTheConnectionsClientWhateverAddressQuarkusForwarded() {
+        assertEquals("127.0.0.1", ClientAddress.peer(request(FORWARDED), null));
+        Runnable unregister = TlsProxyClients.register(peers, PROXY_END, BACKEND, CLIENT);
+        try {
+            assertEquals("198.51.100.7", ClientAddress.peer(request(FORWARDED), peers));
+        } finally {
+            unregister.run();
+        }
+        assertEquals("127.0.0.1", ClientAddress.peer(request(FORWARDED), peers));
+        assertNull(ClientAddress.peer(null, peers));
+    }
+
     /** A request on the connection from PROXY_END to BACKEND, with {@code remote} the address Quarkus gave it. */
     private static HttpServerRequest request(SocketAddress remote) {
         HttpConnection connection = mock(HttpConnection.class);

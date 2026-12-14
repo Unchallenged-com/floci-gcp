@@ -45,6 +45,24 @@ public final class ClientAddress {
         return address == null ? null : host(address);
     }
 
+    /**
+     * The client at the other end of the request's connection: the client of floci-gcp's TLS proxy when the proxy
+     * made the connection, never an address a forwarding header names, whichever proxies Quarkus trusts. Null when the
+     * request has none.
+     */
+    public static String peer(HttpServerRequest request) {
+        return peer(request, proxyPeerAddresses());
+    }
+
+    /** As above, with {@code peers} the clients of the TLS proxy, or null for none. */
+    public static String peer(HttpServerRequest request, ProxyPeerAddresses peers) {
+        HttpConnection connection = request == null ? null : request.connection();
+        SocketAddress remote = connection == null ? null : connection.remoteAddress();
+        SocketAddress client = proxyClient(connection, peers);
+        SocketAddress address = client != null ? client : remote;
+        return address == null ? null : host(address);
+    }
+
     private static SocketAddress address(HttpServerRequest request, ProxyPeerAddresses peers,
             TrustedProxies trusted) {
         if (request == null) {
@@ -52,12 +70,17 @@ public final class ClientAddress {
         }
         SocketAddress remote = request.remoteAddress();
         HttpConnection connection = peers == null ? null : request.connection();
-        SocketAddress client = connection == null ? null
-                : peers.peerOf(connection.remoteAddress(), connection.localAddress());
+        SocketAddress client = proxyClient(connection, peers);
         if (client == null) {
             return remote;
         }
         return forwarded(remote, connection.remoteAddress()) && trusted.trusts(client) ? remote : client;
+    }
+
+    /** The client the TLS proxy accepted for {@code connection}, or null when the proxy did not make it. */
+    private static SocketAddress proxyClient(HttpConnection connection, ProxyPeerAddresses peers) {
+        return connection == null || peers == null ? null
+                : peers.peerOf(connection.remoteAddress(), connection.localAddress());
     }
 
     /** Whether Quarkus gave the request an address other than its connection's peer, from a forwarding header. */

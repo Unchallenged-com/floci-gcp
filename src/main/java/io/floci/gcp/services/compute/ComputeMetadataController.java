@@ -2,6 +2,7 @@ package io.floci.gcp.services.compute;
 
 import io.floci.core.json.CoreJackson;
 import io.floci.gcp.config.EmulatorConfig;
+import io.floci.gcp.core.common.ClientAddress;
 import io.floci.gcp.core.common.JsonNodes;
 import io.floci.gcp.core.common.ProjectNumbers;
 import io.floci.gcp.services.compute.ComputeMetadataTree.Dir;
@@ -44,8 +45,9 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * The GCE metadata server, served on the emulator's main port under {@code /computeMetadata/v1}. Instance
  * containers reach it through {@code GCE_METADATA_HOST}, which the Google client libraries honour. The calling
- * instance is the one whose container has the request's source address, as on GCE, where the server knows the VM
- * that asks. Requests need {@code Metadata-Flavor: Google} and must not carry {@code X-Forwarded-For}.
+ * instance is the one whose container has the address of the connection's client ({@link ClientAddress#peer}), as
+ * on GCE, where a metadata request never leaves the VM's host: never an address a forwarding header names. Requests
+ * need {@code Metadata-Flavor: Google} and must not carry {@code X-Forwarded-For}.
  *
  * <p>Status codes for those rejections and for unknown keys are not in the docs; this uses 403 and 404, and the
  * client libraries rely only on 404 meaning "not defined".
@@ -106,7 +108,8 @@ public class ComputeMetadataController {
         }
         // The path parameter loses a trailing slash, which decides between a value and a directory listing.
         boolean slash = path.isEmpty() || request.path().endsWith("/");
-        String address = request.remoteAddress() == null ? "" : request.remoteAddress().hostAddress();
+        String peer = ClientAddress.peer(request);
+        String address = peer == null ? "" : peer;
         Optional<ComputeInstanceRuntime.InstanceRef> caller = runtime.instanceAt(address);
         if (caller.isEmpty()) {
             return now(plain(404, "No Compute instance container has the address " + address + "."));
