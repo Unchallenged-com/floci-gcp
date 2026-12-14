@@ -1,5 +1,6 @@
 package io.floci.gcp.services.cloudrun;
 
+import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.services.iam.IamResource;
 import io.floci.gcp.services.iam.authorization.IamAuthorizationAdapter;
 import io.floci.gcp.services.iam.authorization.IamOperation;
@@ -93,6 +94,21 @@ public class CloudRunIamAuthorizationAdapter implements IamAuthorizationAdapter 
             default -> requireResource(operation.resource());
         };
         return List.of(new IamPermissionCheck(permission, target));
+    }
+
+    /**
+     * Cloud Run's refusal of a deployment whose caller cannot act as the service identity, as the Admin API v2
+     * answers it: {@code Permission 'iam.serviceaccounts.actAs' denied on service account {email} (or it may not
+     * exist).}, with HTTP 403.
+     */
+    @Override
+    public GcpException permissionDenied(IamPermissionCheck check) {
+        if (!check.permission().equals("iam.serviceAccounts.actAs")) {
+            return IamAuthorizationAdapter.super.permissionDenied(check);
+        }
+        String name = check.resource().name();
+        return GcpException.permissionDenied("Permission 'iam.serviceaccounts.actAs' denied on service account "
+                + name.substring(name.lastIndexOf('/') + 1) + " (or it may not exist).");
     }
 
     @Override

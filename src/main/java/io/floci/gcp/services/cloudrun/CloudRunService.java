@@ -28,6 +28,9 @@ import io.floci.gcp.core.common.ServiceRegistry;
 import io.floci.gcp.services.cloudrun.model.CloudRunRuntimeInstance;
 import io.floci.gcp.services.iam.IamPolicyCodec;
 import io.floci.gcp.services.iam.IamService;
+import io.floci.gcp.services.iam.IamServiceAccountAuthorizationAdapter;
+import io.floci.gcp.services.iam.authorization.IamAuthorizationService;
+import io.floci.gcp.services.iam.authorization.IamPermissionCheck;
 import io.floci.gcp.services.iam.model.StoredPolicy;
 import io.floci.gcp.services.operations.LongRunningOperationsService;
 import io.quarkus.runtime.StartupEvent;
@@ -71,6 +74,9 @@ public class CloudRunService {
     private final CloudRunUrlService urlService;
     private final Predicate<String> instanceExists;
     private final LocationCatalog locations;
+    // Null outside the application, where nothing checks iam.serviceAccounts.actAs.
+    private final IamAuthorizationService authorization;
+    private final CloudRunIamAuthorizationAdapter iamAdapter;
     private final ExecutorService operationExecutor = Executors.newFixedThreadPool(
             Math.max(2, Runtime.getRuntime().availableProcessors()),
             runnable -> {
@@ -101,7 +107,9 @@ public class CloudRunService {
                            CloudRunRuntimeService runtimeService,
                            CloudRunUrlService urlService,
                            Instance<CloudRunInstancesService> instancesService,
-                           LocationCatalog locations) {
+                           LocationCatalog locations,
+                           IamAuthorizationService authorization,
+                           CloudRunIamAuthorizationAdapter iamAdapter) {
         this.serviceStore = storageFactory.createGlobal("cloudrun-services", "cloudrun-services.json",
                 new TypeReference<Map<String, String>>() {});
         this.revisionStore = storageFactory.createGlobal("cloudrun-revisions", "cloudrun-revisions.json",
@@ -114,6 +122,8 @@ public class CloudRunService {
         this.urlService = urlService;
         this.instanceExists = name -> instancesService.get().instanceExists(name);
         this.locations = locations;
+        this.authorization = authorization;
+        this.iamAdapter = iamAdapter;
     }
 
     CloudRunService(StorageBackend<String, String> serviceStore,
@@ -150,6 +160,8 @@ public class CloudRunService {
         this.urlService = urlService;
         this.instanceExists = name -> false;
         this.locations = LocationCatalog.lenient();
+        this.authorization = null;
+        this.iamAdapter = null;
     }
 
     void onStart(@Observes StartupEvent ev) {
@@ -194,6 +206,7 @@ public class CloudRunService {
         if (instanceExists.test(parent + "/instances/" + id)) {
             throw GcpException.alreadyExists("Resource '" + id + "' already exists.");
         }
+        requireActAs(project, requested.getTemplate().getServiceAccount());
 
         Timestamp now = timestampNow();
         String revisionName = name + "/revisions/" + id + "-00001";
@@ -233,6 +246,22 @@ public class CloudRunService {
                 () -> failRuntimeStart(guard, storedService, storedRevision,
                         "Cloud Run operation timed out", Code.DEADLINE_EXCEEDED_VALUE));
         return operation;
+    }
+
+    /**
+     * In enforce mode, deploying a revision needs {@code iam.serviceAccounts.actAs} on its service identity, the
+     * project's Compute Engine default service account when the template names none: "iam.serviceAccounts.actAs
+     * on the service identity" is among the permissions "required to deploy services or revisions"
+     * (https://docs.cloud.google.com/run/docs/reference/iam/roles).
+     */
+    private void requireActAs(String project, String serviceAccount) {
+        if (authorization == null) {
+            return;
+        }
+        IamPermissionCheck check = IamServiceAccountAuthorizationAdapter.actAs(project, serviceAccount);
+        if (authorization.currentRefusal(iamAdapter, check).isPresent()) {
+            throw iamAdapter.permissionDenied(check);
+        }
     }
 
     private void requireListLocation(String location) {
@@ -305,6 +334,9 @@ public class CloudRunService {
         Timestamp now = timestampNow();
         String revisionName = templateChanged ? nextRevisionName(name, existing) : existing.getLatestCreatedRevision();
         com.google.cloud.run.v2.Service updated = applyServiceUpdate(existing, requested, mask, revisionName, now);
+        if (templateChanged) {
+            requireActAs(nameProject(name), updated.getTemplate().getServiceAccount());
+        }
         Revision revision = null;
 
         if (templateChanged) {
