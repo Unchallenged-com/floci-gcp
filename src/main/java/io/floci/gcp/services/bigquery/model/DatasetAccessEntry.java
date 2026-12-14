@@ -13,12 +13,10 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
  * entries that set more than one principal, so neither does this. The emulator
  * stores what it is given and returns it unchanged.
  *
- * <p><b>Scope.</b> This is storage fidelity, not authorization. Access entries
- * round-trip so that clients and the {@code hashicorp/google} Terraform
- * provider see a stable resource; nothing here evaluates them, not even a
- * {@code condition}, and an unauthenticated read of a dataset is still allowed.
- * That matches the rest of the BigQuery emulator today, and callers should not
- * read a successful query as evidence that a grant permitted it.
+ * <p><b>Scope.</b> Entries round-trip so that clients and the {@code hashicorp/google} Terraform provider see a
+ * stable resource. With IAM enforcement they are the dataset's allow policy
+ * ({@link io.floci.gcp.services.bigquery.BigQueryIamAuthorizationAdapter}); {@code view}, {@code routine} and
+ * {@code dataset} entries, which authorize queries rather than principals, grant nothing.
  *
  * @see <a href="https://cloud.google.com/bigquery/docs/reference/rest/v2/datasets">
  *      datasets resource</a>

@@ -711,6 +711,69 @@ literal   := 'string' | "string" | integer | float | TRUE | FALSE
 | any + `REPEATED` mode | array of the base type | array of `{v}` |
 | other (`TIMESTAMP`, `DATE`, ...) | stored/echoed textually | as-is |
 
+## IAM enforcement
+
+With `floci-gcp.services.iam.authorization-mode=enforce`, REST requests made with emulator-issued
+service-account or federated credentials are checked against the allow policies of the table, dataset and
+project they touch. Disabled mode, the default, evaluates nothing. Anonymous and external credentials are not
+evaluated, as on the other enforced services. The Storage Read and Write gRPC APIs are not enforced.
+
+| Method | Permission | Target |
+|--------|------------|--------|
+| datasets.insert | `bigquery.datasets.create` | The project |
+| datasets.list | `bigquery.datasets.get` | Each dataset: the list holds only the datasets the caller may get |
+| datasets.get, update, delete | `bigquery.datasets.get`, `update`, `delete` | The dataset |
+| datasets.patch | `bigquery.datasets.update`, `bigquery.datasets.get` | The dataset |
+| tables.insert, tables.list | `bigquery.tables.create`, `bigquery.tables.list` | The dataset |
+| tables.get, update, delete | `bigquery.tables.get`, `update`, `delete` | The table |
+| tables.patch | `bigquery.tables.update`, `bigquery.tables.get` | The table |
+| tables.getIamPolicy, setIamPolicy | `bigquery.tables.getIamPolicy`, `setIamPolicy` | The table |
+| tabledata.list | `bigquery.tables.getData` | The table |
+| tabledata.insertAll | `bigquery.tables.updateData` | The table |
+| jobs.query, jobs.insert, uploads | `bigquery.jobs.create` | The project |
+| jobs.get, getQueryResults | `bigquery.jobs.create` for the caller's own job, `bigquery.jobs.get` for another's | The project |
+| jobs.cancel | `bigquery.jobs.create` for the caller's own job, `bigquery.jobs.update` for another's | The project |
+| jobs.list | `bigquery.jobs.list` for every job, `bigquery.jobs.create` for the caller's own | The project |
+| jobs.delete | `bigquery.jobs.delete` | The project |
+
+A job is checked on what it does, while it runs:
+
+- A query needs `bigquery.tables.getData` on every table it reads. A dry run reads no rows and is not
+  checked for them.
+- A DML statement (`INSERT`, `UPDATE`, `DELETE`, `MERGE`, `TRUNCATE`) needs `bigquery.tables.updateData` on
+  its target; `CREATE TABLE` and `CREATE VIEW` need `bigquery.tables.create` on the dataset, `ALTER`
+  `bigquery.tables.update` and `DROP` `bigquery.tables.delete` on the table; `CREATE SCHEMA` needs
+  `bigquery.datasets.create` on the project and `DROP SCHEMA` `bigquery.datasets.delete` on the dataset.
+- A load job, a copy job and a query with a `destinationTable` need `bigquery.tables.create` on the
+  destination dataset and `bigquery.tables.updateData` on the destination table; a copy also needs
+  `bigquery.tables.get` and `bigquery.tables.getData` on each source.
+
+Jobs record who ran them in `user_email`. A table inherits its dataset's policy, then its project's. A
+dataset's policy is its `access` entries: `READER`, `WRITER` and `OWNER` are `roles/bigquery.dataViewer`,
+`dataEditor` and `dataOwner`, as
+[basic roles](https://docs.cloud.google.com/bigquery/docs/access-control-basic-roles) maps them, and any other
+`role` is used as given; `userByEmail`, `groupByEmail`, `domain`, `iamMember` and the `allAuthenticatedUsers`
+special group name their members, and the `projectReaders`, `projectWriters` and `projectOwners` groups the
+members of the project's unconditional `roles/viewer`, `roles/editor` and `roles/owner` bindings. `view`,
+`routine` and `dataset` entries, which authorize queries rather than principals, grant nothing, so an
+authorized view does not open its source tables. A dataset without entries has BigQuery's defaults, the
+project's readers, writers and owners, and a dataset an evaluated caller creates without entries gets them, with
+the caller as an owner. Changing the entries needs `bigquery.datasets.update`, as the
+[access control page](https://docs.cloud.google.com/bigquery/docs/control-access-to-resources-iam) says.
+Tables have policies of their own, set with `tables.setIamPolicy`; deleting a table deletes its policy.
+
+A denied call answers `403 PERMISSION_DENIED` with BigQuery's message and the legacy `accessDenied` reason:
+`Access Denied: Project {project}: User does not have {permission} permission in project {project}.`,
+`Access Denied: Dataset {project}:{dataset}: Permission {permission} denied on dataset {project}:{dataset} (or it
+may not exist).`, or the same for a table, `{project}:{dataset}.{table}`. A query refused a table answers
+`Access Denied: Table {table}: User does not have permission to query table {table}, or perhaps it does not
+exist.`: from `jobs.query` as a 403, from `jobs.insert` as a `DONE` job whose `errorResult` carries it.
+
+Predefined roles are restricted to the permissions above, from the role metadata of the IAM roles API:
+`roles/bigquery.admin`, `dataOwner`, `dataEditor`, `dataViewer`, `metadataViewer`, `user`, `jobUser` and
+`resourceViewer`. The basic roles hold no table permission on the project: their holders reach tables through
+the dataset special groups.
+
 ## Deviations from real BigQuery
 
 - A window in `ORDER BY`, `HAVING` or `QUALIFY` accepts a name BigQuery resolves to a unique select

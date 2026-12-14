@@ -14,6 +14,8 @@ import io.floci.gcp.services.bigquery.model.Table;
 import io.floci.gcp.services.bigquery.model.TableReference;
 import io.floci.gcp.services.bigquery.model.TableRow;
 import io.floci.gcp.services.bigquery.model.UpdateMode;
+import io.floci.gcp.services.iam.IamPolicyCodec;
+import io.floci.gcp.services.iam.IamService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -48,10 +50,14 @@ import java.util.Set;
 public class BigQueryController {
 
     private final BigQueryService service;
+    private final BigQueryAccess access;
+    private final IamService iamService;
 
     @Inject
-    public BigQueryController(BigQueryService service) {
+    public BigQueryController(BigQueryService service, BigQueryAccess access, IamService iamService) {
         this.service = service;
+        this.access = access;
+        this.iamService = iamService;
     }
 
     // ── Datasets ─────────────────────────────────────────────────────────────────
@@ -68,7 +74,8 @@ public class BigQueryController {
     public Response listDatasets(@PathParam("projectId") String projectId,
             @QueryParam("maxResults") @DefaultValue("0") int maxResults,
             @QueryParam("pageToken") String pageToken) {
-        List<Dataset> all = service.listDatasets(projectId);
+        List<Dataset> all = access.visibleDatasets(access.caller(), projectId, service.listDatasets(projectId),
+                dataset -> dataset.getDatasetReference().getDatasetId());
         PageToken.Page<Dataset> page = PageToken.paginate(all, maxResults, pageToken);
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("kind", "bigquery#datasetList");
@@ -204,6 +211,47 @@ public class BigQueryController {
         return Response.noContent().build();
     }
 
+    // ── Table policies ───────────────────────────────────────────────────────────
+    // More-literal templates win over /tables/{tableId} during JAX-RS sorting.
+
+    @POST
+    @Path("/{projectId}/datasets/{datasetId}/tables/{tableId}:getIamPolicy")
+    @Consumes(MediaType.WILDCARD)
+    public Response getTableIamPolicy(@PathParam("projectId") String projectId,
+            @PathParam("datasetId") String datasetId, @PathParam("tableId") String tableId) {
+        return Response.ok(iamService.getPolicy(tableName(projectId, datasetId, tableId))).build();
+    }
+
+    @POST
+    @Path("/{projectId}/datasets/{datasetId}/tables/{tableId}:setIamPolicy")
+    @Consumes(MediaType.APPLICATION_JSON)
+    @SuppressWarnings("unchecked")
+    public Response setTableIamPolicy(@PathParam("projectId") String projectId,
+            @PathParam("datasetId") String datasetId, @PathParam("tableId") String tableId,
+            Map<String, Object> body) {
+        Map<String, Object> policy = body != null ? (Map<String, Object>) body.get("policy") : null;
+        return Response.ok(iamService.setPolicy(tableName(projectId, datasetId, tableId),
+                IamPolicyCodec.fromJsonMap(policy))).build();
+    }
+
+    @POST
+    @Path("/{projectId}/datasets/{datasetId}/tables/{tableId}:testIamPermissions")
+    @Consumes(MediaType.APPLICATION_JSON)
+    @SuppressWarnings("unchecked")
+    public Response testTableIamPermissions(@PathParam("projectId") String projectId,
+            @PathParam("datasetId") String datasetId, @PathParam("tableId") String tableId,
+            Map<String, Object> body) {
+        service.getTable(projectId, datasetId, tableId);
+        List<String> requested = body != null && body.get("permissions") instanceof List<?> list
+                ? (List<String>) list : List.of();
+        List<String> granted = access.testTablePermissions(tableName(projectId, datasetId, tableId), requested);
+        return Response.ok(Map.of("permissions", granted)).build();
+    }
+
+    private static String tableName(String projectId, String datasetId, String tableId) {
+        return "projects/" + projectId + "/datasets/" + datasetId + "/tables/" + tableId;
+    }
+
     // ── Table data ───────────────────────────────────────────────────────────────
 
     @POST
@@ -282,6 +330,7 @@ public class BigQueryController {
             @QueryParam("formatOptions.useInt64Timestamp") Boolean useInt64Timestamp,
             @QueryParam("formatOptions.timestampOutputFormat") String timestampOutputFormat) {
         StoredJob job = service.getJob(projectId, jobId, location);
+        access.requireJob(access.caller(), job, "bigquery.jobs.get");
         QueryResponse resp = buildQueryResponse(job, maxResults, pageToken, startIndex,
                 RowCodec.TimestampFormat.of(useInt64Timestamp, timestampOutputFormat));
         resp.setKind("bigquery#getQueryResultsResponse");
@@ -318,7 +367,9 @@ public class BigQueryController {
     @Path("/{projectId}/jobs/{jobId}")
     public Response getJob(@PathParam("projectId") String projectId, @PathParam("jobId") String jobId,
             @QueryParam("location") String location) {
-        return Response.ok(buildJob(service.getJob(projectId, jobId, location))).build();
+        StoredJob job = service.getJob(projectId, jobId, location);
+        access.requireJob(access.caller(), job, "bigquery.jobs.get");
+        return Response.ok(buildJob(job)).build();
     }
 
     @GET
@@ -326,7 +377,7 @@ public class BigQueryController {
     public Response listJobs(@PathParam("projectId") String projectId,
             @QueryParam("maxResults") @DefaultValue("0") int maxResults,
             @QueryParam("pageToken") String pageToken) {
-        List<StoredJob> all = service.listJobs(projectId);
+        List<StoredJob> all = access.visibleJobs(access.caller(), projectId, service.listJobs(projectId));
         PageToken.Page<StoredJob> page = PageToken.paginate(all, maxResults, pageToken);
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("kind", "bigquery#jobList");
@@ -345,6 +396,7 @@ public class BigQueryController {
             @QueryParam("location") String location) {
         // Jobs complete synchronously, so cancel just echoes the (already DONE) job.
         StoredJob job = service.getJob(projectId, jobId, location);
+        access.requireJob(access.caller(), job, "bigquery.jobs.update");
         return Response.ok(Map.of(
                 "kind", "bigquery#jobCancelResponse",
                 "job", buildJob(job))).build();
@@ -512,6 +564,7 @@ public class BigQueryController {
             job.setId(sj.getProjectId() + ":" + sj.getLocation() + "." + sj.getJobId());
         }
         job.setJobReference(new JobReference(sj.getProjectId(), sj.getJobId(), sj.getLocation()));
+        job.setUserEmail(sj.getUserEmail());
         if ("LOAD".equals(sj.getJobType())) {
             return buildLoadJob(sj, job);
         }

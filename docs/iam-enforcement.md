@@ -7,7 +7,7 @@ The global-interceptor annotation also covers Quarkus-managed registrations.
 An annotation alone does not cover the dynamically bound controllers.
 
 Resource Manager projects, Cloud Billing project billing-info reads, Cloud Run v2 services and revisions, Secret Manager
-secrets and versions, Pub/Sub, Cloud Scheduler jobs, Cloud KMS key rings, keys, key versions and import jobs, Cloud Logging project and organization
+secrets and versions, Pub/Sub, Cloud Scheduler jobs, Cloud KMS key rings, keys, key versions and import jobs, BigQuery datasets, tables and jobs, Cloud Logging project and organization
 sink management, Firebase Auth accounts, IAM service-account/key management and direct access-token
 issuance, IAM project and organization custom-role management, and GCS bucket/object
 operations are integrated. Bindings to stored custom roles grant their `includedPermissions`
@@ -42,7 +42,8 @@ REST and gRPC; see the [sink IAM inventory](services/logging.md#sink-management-
    adapters. Use `IamResource.projectChild` for project inheritance; do not expose
    internal policy keys to CEL. Versioned resources can have a parent policy key. A resource that
    inherits a policy between its own and the project's, such as a Cloud KMS key's key ring, lists it in
-   `parentPolicyResources`.
+   `parentPolicyResources`. A service that keeps a resource's policy in the resource itself, such as a BigQuery
+   dataset's access entries, returns it from `storedPolicy`.
    Set `IamResource.inheritOrganizationPolicy` only when recorded organization
    ancestry is supported by the service. It defaults to false for existing adapters.
 6. Contribute a finite predefined role map and exact `basicRoles` slices. Basic-role
@@ -269,6 +270,32 @@ for local condition semantics and unsupported targets.
 `CloudKmsIamAuthorizationAdapterServiceTest` inventories the REST handlers and served RPCs.
 `CloudKmsIamEnforceIntegrationTest` uses generated gRPC clients and REST JSON: a removed project binding denies the
 next call, key and key ring policies grant only the keys under them, and policy methods need their permissions.
+
+### BigQuery evidence
+
+- [Access control with IAM](https://docs.cloud.google.com/bigquery/docs/access-control) and the pages of each
+  task for the permissions of each method; [managing jobs](https://docs.cloud.google.com/bigquery/docs/managing-jobs)
+  for own jobs ("`bigquery.jobs.create` on the project to run or repeat a job and list your jobs") and other
+  users' jobs (`bigquery.jobs.get`, `list`, `update`, `delete`); [listing datasets](https://docs.cloud.google.com/bigquery/docs/listing-datasets)
+  for a list holding only the datasets granted.
+- [Basic roles](https://docs.cloud.google.com/bigquery/docs/access-control-basic-roles): "The BigQuery Data Viewer
+  (`roles/bigquery.dataViewer`) predefined IAM role is mapped to the `READER` BigQuery basic role", and the same
+  for `WRITER` and `OWNER`. The [datasets resource](https://docs.cloud.google.com/bigquery/docs/reference/rest/v2/datasets)
+  for each access entry field and the default entries. [Controlling access](https://docs.cloud.google.com/bigquery/docs/control-access-to-resources-iam)
+  for "To set a dataset's access policy: `bigquery.datasets.update`" and the table policy methods.
+- The role metadata of the IAM roles API for the predefined BigQuery roles and the basic roles.
+- Denials recorded from 2024 to 2026: the REST body of a refused `jobs.insert`, `{"code": 403, "errors":
+  [{"domain": "global", "message": "Access Denied: Project <project>: User does not have bigquery.jobs.create
+  permission in project <project>.", "reason": "accessDenied"}], "message": "...", "status": "PERMISSION_DENIED"}`;
+  `Access Denied: Dataset ...: Permission bigquery.datasets.get denied on dataset ... (or it may not exist).`;
+  `Access Denied: Dataset ...: Permission bigquery.tables.create denied on dataset ... (or it may not exist).` for a
+  load job's `POST .../jobs`; `Access Denied: Table ...: Permission bigquery.tables.get denied on table ... (or it may
+  not exist).`; and `Access Denied: Table ...: User does not have permission to query table ..., or perhaps it does
+  not exist.` with reason `accessDenied` for a query job, which kept its job ID.
+
+`BigQueryIamAuthorizationAdapterServiceTest` inventories the REST handlers; `BigQueryIamEnforceIntegrationTest`
+covers a removed binding, dataset access entries, project owners through the default entries, a table policy,
+a refused query job, DML, DDL, load jobs and dataset creation; `BigQueryIamDisabledIntegrationTest` the default mode.
 
 ### Firebase Auth evidence
 

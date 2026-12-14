@@ -4,6 +4,7 @@ import com.google.protobuf.Message;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.services.iam.IamPolicy;
 import io.floci.gcp.services.iam.IamResource;
+import io.floci.gcp.services.iam.model.StoredPolicy;
 import tools.jackson.databind.JsonNode;
 
 import java.util.List;
@@ -69,6 +70,14 @@ public interface IamAuthorizationAdapter {
     default GcpException permissionDenied(IamPermissionCheck check) {
         return GcpException.permissionDenied("Permission " + check.permission()
                 + " denied on " + check.resource().name());
+    }
+
+    /**
+     * The allow policy of a resource whose service keeps it in its own resource, such as a BigQuery dataset's
+     * access entries; empty reads the policy the IAM policy store holds for it.
+     */
+    default Optional<StoredPolicy> storedPolicy(String policyResource) {
+        return Optional.empty();
     }
 
     /** Whether the shared IAM gRPC mixin implements this method for the resource. */
