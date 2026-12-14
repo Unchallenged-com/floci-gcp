@@ -19,6 +19,9 @@ import io.floci.gcp.core.common.ServiceProtocol;
 import io.floci.gcp.core.common.ServiceRegistry;
 import io.floci.gcp.lifecycle.GrpcServerManager;
 import io.floci.gcp.services.iam.IamService;
+import io.floci.gcp.services.iam.IamServiceAccountAuthorizationAdapter;
+import io.floci.gcp.services.iam.authorization.IamAuthorizationService;
+import io.floci.gcp.services.iam.authorization.IamPermissionCheck;
 import io.floci.gcp.services.iamcredentials.IamCredentialsService;
 import io.floci.gcp.services.pubsub.model.StoredMessage;
 import io.floci.gcp.services.pubsub.model.StoredSnapshot;
@@ -132,6 +135,9 @@ public class PubSubService {
     private final GrpcServerManager grpcServerManager;
     private final IamService iamService;
     private final IamCredentialsService iamCredentialsService;
+    // Null outside the application, where nothing checks iam.serviceAccounts.actAs.
+    private final IamAuthorizationService authorization;
+    private final PubSubIamAuthorizationAdapter iamAdapter;
     private final HttpClient httpClient;
     private final ExecutorService pushDeliveryExecutor;
     private final ScheduledExecutorService pushRetryExecutor;
@@ -153,12 +159,15 @@ public class PubSubService {
     @Inject
     public PubSubService(ServiceRegistry serviceRegistry, EmulatorConfig config,
             StorageFactory storageFactory, GrpcServerManager grpcServerManager, IamService iamService,
-            IamCredentialsService iamCredentialsService) {
+            IamCredentialsService iamCredentialsService, IamAuthorizationService authorization,
+            PubSubIamAuthorizationAdapter iamAdapter) {
         this.serviceRegistry = serviceRegistry;
         this.config = config;
         this.grpcServerManager = grpcServerManager;
         this.iamService = iamService;
         this.iamCredentialsService = iamCredentialsService;
+        this.authorization = authorization;
+        this.iamAdapter = iamAdapter;
         this.httpClient = newPushHttpClient();
         this.pushDeliveryExecutor = Executors.newCachedThreadPool();
         this.pushRetryExecutor = Executors.newScheduledThreadPool(1);
@@ -228,6 +237,8 @@ public class PubSubService {
         this.snapshotStore = snapshotStore;
         this.iamService = iamService;
         this.iamCredentialsService = iamCredentialsService;
+        this.authorization = null;
+        this.iamAdapter = null;
         this.httpClient = newPushHttpClient();
         this.pushDeliveryExecutor = Executors.newCachedThreadPool();
         this.pushRetryExecutor = pushRetryExecutor;
@@ -478,6 +489,7 @@ public class PubSubService {
         SubscriptionFilter.validate(filter);
         requireServiceAccountEmail(pushOidcToken);
         String pushEndpointVersion = PushAttributes.version(pushAttributes);
+        requireActAs(name, pushOidcToken);
         StoredSubscription sub = new StoredSubscription(name, topicName, deadline);
         sub.setLabels(emptyToNull(labels));
         sub.setRetainAckedMessages(retainAckedMessages);
@@ -579,6 +591,7 @@ public class PubSubService {
                     requestedEndpoint, PushOidcToken.of(subProto.getPushConfig()),
                     subProto.getPushConfig().getAttributesMap());
             if (pushConfigChange != null) {
+                requireActAs(stored.getName(), pushConfigChange.token());
                 stored.setPushEndpoint(pushConfigChange.endpoint());
                 setPushOidcToken(stored, pushConfigChange.token());
                 setPushEndpointVersion(stored, pushConfigChange.version());
@@ -743,6 +756,9 @@ public class PubSubService {
             requireValidDeadLetterPolicy(deadLetterPolicy);
             PushConfigChange pushConfigChange = PushConfigChange.of(updateMaskPaths, replaceAll, stored,
                     blankToNull(pushEndpoint), pushOidcToken, pushAttributes);
+            if (pushConfigChange != null) {
+                requireActAs(name, pushConfigChange.token());
+            }
 
             stored.setAckDeadlineSeconds(ackDeadline);
             if (replaceAll || masked(updateMaskPaths, "labels")) {
@@ -810,6 +826,7 @@ public class PubSubService {
             StoredSubscription stored = getSubscription(subName);
             requirePullWithExactlyOnce(stored.isEnableExactlyOnceDelivery(), pushEndpoint, false);
             requireServiceAccountEmail(token);
+            requireActAs(subName, token);
             String version = PushAttributes.version(attributes);
             stored.setPushEndpoint(pushEndpoint);
             setPushOidcToken(stored, token);
@@ -841,6 +858,23 @@ public class PubSubService {
         if (bigQuery) {
             throw GcpException.invalidArgument(
                     "A subscription cannot have bigquery config set with exactly once delivery configured.");
+        }
+    }
+
+    /**
+     * In enforce mode, a push config that authenticates as a service account needs {@code iam.serviceAccounts.actAs}
+     * on it: "Pub/Sub requires that the user or service account making the CreateSubscription, UpdateSubscription,
+     * or ModifyPushConfig call to have a role with the iam.serviceAccounts.actAs permission on the push auth service
+     * account" (https://docs.cloud.google.com/pubsub/docs/authenticate-push-subscriptions).
+     */
+    private void requireActAs(String subscription, PushOidcToken token) {
+        if (authorization == null || token == null || blankToNull(token.serviceAccountEmail()) == null) {
+            return;
+        }
+        IamPermissionCheck check = IamServiceAccountAuthorizationAdapter.actAs(
+                GcpResourceNames.parseProject(subscription), token.serviceAccountEmail());
+        if (authorization.currentRefusal(iamAdapter, check).isPresent()) {
+            throw iamAdapter.permissionDenied(check);
         }
     }
 
