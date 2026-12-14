@@ -25,6 +25,7 @@ public class IamResourceHierarchy {
     public List<String> policyResourcesFor(IamResource resource) {
         List<String> resources = new ArrayList<>();
         resources.add(projectPolicy(resource.policyResource()));
+        resources.addAll(resource.parentPolicyResources());
         String project = resource.projectResource();
         if (project != null && !project.equals(resource.policyResource())) {
             resources.add(projectPolicy(project));
