@@ -433,7 +433,12 @@ floci-gcp serves the GCE metadata server on its main port under
 `GCE_METADATA_IP`) set to the emulator's address, so the Google client libraries
 and `curl -H 'Metadata-Flavor: Google' "http://$GCE_METADATA_HOST/computeMetadata/v1/..."`
 reach it. The server answers for the instance whose container sent the request,
-identified by its container IP address.
+identified by its container IP address: the address of the connection's client,
+the client of floci-gcp's TLS proxy when [TLS](../configuration/advanced/tls.md)
+is on, never an address a forwarding header names, even from a proxy that
+`quarkus.http.proxy.trusted-proxies` names. On GCE, a metadata request "never
+leave[s] the physical host that is running the VM"
+([Metadata security considerations](https://docs.cloud.google.com/compute/docs/metadata/overview)).
 
 | Path | Value |
 |---|---|

@@ -50,7 +50,8 @@ raw TCP pipe, so both transports are handled:
 Every connection reaches Quarkus from the proxy, on loopback. The proxy records the client it
 accepted for each connection it relays, so the audit log's `callerIp` is that client's address,
 not loopback; see [Caller address](../../services/logging.md#caller-address) for a reverse proxy
-in front of floci-gcp.
+in front of floci-gcp. The [metadata server](../../services/compute.md#metadata-server) identifies
+the calling instance by that client too.
 
 ### Port 443
 
