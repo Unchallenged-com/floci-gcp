@@ -231,7 +231,60 @@ Behavior to be aware of:
 - `MacSign`, `MacVerify`
 - `GenerateRandomBytes`
 
+## IAM enforcement
+
+With `floci-gcp.services.iam.authorization-mode=enforce`, REST JSON and gRPC requests made with emulator-issued
+service-account or federated credentials evaluate the allow policies of the resource they name, its key ring and its
+project before the call runs. Disabled mode, the default, evaluates nothing. Anonymous and external credentials are
+not evaluated, as on the other enforced services.
+
+| Method | Permission | Authorization target |
+|--------|------------|----------------------|
+| CreateKeyRing | `cloudkms.keyRings.create` | Location parent |
+| ListKeyRings | `cloudkms.keyRings.list` | Location parent |
+| GetKeyRing | `cloudkms.keyRings.get` | Key ring |
+| CreateCryptoKey | `cloudkms.cryptoKeys.create` | Key ring |
+| ListCryptoKeys | `cloudkms.cryptoKeys.list` | Key ring |
+| GetCryptoKey | `cloudkms.cryptoKeys.get` | Key |
+| UpdateCryptoKey, UpdateCryptoKeyPrimaryVersion | `cloudkms.cryptoKeys.update` | Key |
+| CreateCryptoKeyVersion | `cloudkms.cryptoKeyVersions.create` | Key |
+| ListCryptoKeyVersions | `cloudkms.cryptoKeyVersions.list` | Key |
+| GetCryptoKeyVersion | `cloudkms.cryptoKeyVersions.get` | Key version |
+| UpdateCryptoKeyVersion | `cloudkms.cryptoKeyVersions.update` | Key version |
+| DestroyCryptoKeyVersion | `cloudkms.cryptoKeyVersions.destroy` | Key version |
+| RestoreCryptoKeyVersion | `cloudkms.cryptoKeyVersions.restore` | Key version |
+| ImportCryptoKeyVersion | `cloudkms.cryptoKeyVersions.create`, `cloudkms.importJobs.useToImport`, and `cloudkms.cryptoKeyVersions.update` when it names a version | Key, import job, version |
+| CreateImportJob | `cloudkms.importJobs.create` | Key ring |
+| ListImportJobs | `cloudkms.importJobs.list` | Key ring |
+| GetImportJob | `cloudkms.importJobs.get` | Import job |
+| GetPublicKey | `cloudkms.cryptoKeyVersions.viewPublicKey` | Key version |
+| Encrypt | `cloudkms.cryptoKeyVersions.useToEncrypt` | Key or key version named |
+| Decrypt | `cloudkms.cryptoKeyVersions.useToDecrypt` | Key or key version named |
+| AsymmetricDecrypt | `cloudkms.cryptoKeyVersions.useToDecrypt` | Key version |
+| AsymmetricSign, MacSign | `cloudkms.cryptoKeyVersions.useToSign` | Key version |
+| MacVerify | `cloudkms.cryptoKeyVersions.useToVerify` | Key version |
+| GenerateRandomBytes | `cloudkms.locations.generateRandomBytes` | Location |
+| GetIamPolicy, SetIamPolicy (shared IAM gRPC mixin) | `cloudkms.{keyRings,cryptoKeys,importJobs}.{get,set}IamPolicy` | Key ring, key or import job |
+
+The permissions and targets are those of the
+[REST reference](https://docs.cloud.google.com/kms/docs/reference/rest) of each method; where it names none, those
+the [audit logging page](https://docs.cloud.google.com/kms/docs/audit-logging) lists for the method, and
+`cloudkms.locations.generateRandomBytes` on the location for
+[random bytes](https://docs.cloud.google.com/kms/docs/generate-random). A key and an import job inherit their key
+ring's policy; a key version has no policy of its own and inherits its key's, so policy methods on a version fail
+closed. `TestIamPermissions` filters its response. A denied call answers `403 PERMISSION_DENIED` over REST and
+`PERMISSION_DENIED` over gRPC with Cloud KMS's message, `Permission '{permission}' denied on resource '{name}' (or it
+may not exist).`, naming the resource the call named. KMS RPCs Floci does not serve fail closed for evaluated callers.
+
+Predefined roles are restricted to the permissions above: `roles/cloudkms.admin` (no cryptographic operation),
+`roles/cloudkms.viewer`, `roles/cloudkms.cryptoOperator`, `roles/cloudkms.cryptoKeyEncrypterDecrypter`,
+`roles/cloudkms.cryptoKeyEncrypter`, `roles/cloudkms.cryptoKeyDecrypter`, `roles/cloudkms.signerVerifier`,
+`roles/cloudkms.signer`, `roles/cloudkms.verifier`, `roles/cloudkms.publicKeyViewer` and `roles/cloudkms.importer`.
+Owner grants all of them; editor grants the admin permissions but `setIamPolicy`, `destroy` and `restore`, and no
+cryptographic operation; viewer grants the viewer permissions.
+
 ## Not Yet Supported
 
 `RawEncrypt`/`RawDecrypt`, re-importing key versions, raw PKCS#1 signing (`RSA_SIGN_RAW_PKCS1_*`), post-quantum
-algorithms, HSM/EXTERNAL protection levels, and IAM policy storage.
+algorithms, HSM/EXTERNAL protection levels, and IAM policy methods over REST (policies are stored and read
+through the shared IAM gRPC mixin).

@@ -71,7 +71,7 @@ public class IamAuthorizationService {
                         + "Enforce mode covers IAM service-account/key and Workload Identity Pool/provider REST "
                         + "operations, IAM Credentials "
                         + "generateAccessToken/generateIdToken/signBlob/signJwt and service-account policies over REST/shared IAM gRPC, Cloud Run v2 service/revision REST and shared IAM gRPC, "
-                        + "Cloud Scheduler job REST/gRPC, Cloud Logging project/organization sink REST/gRPC and ListLogEntries, "
+                        + "Cloud Scheduler job REST/gRPC, Cloud KMS REST/gRPC and key ring/key/import job IAM gRPC, Cloud Logging project/organization sink REST/gRPC and ListLogEntries, "
                         + "Pub/Sub REST/gRPC, Secret Manager REST/gRPC, Resource Manager REST/project IAM gRPC, Cloud Billing project billingInfo get REST, "
                         + "Firebase Auth account REST, "
                         + "IAM project/organization custom-role REST management, and supported GCS REST "

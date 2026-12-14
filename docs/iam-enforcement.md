@@ -7,7 +7,7 @@ The global-interceptor annotation also covers Quarkus-managed registrations.
 An annotation alone does not cover the dynamically bound controllers.
 
 Resource Manager projects, Cloud Billing project billing-info reads, Cloud Run v2 services and revisions, Secret Manager
-secrets and versions, Pub/Sub, Cloud Scheduler jobs, Cloud Logging project and organization
+secrets and versions, Pub/Sub, Cloud Scheduler jobs, Cloud KMS key rings, keys, key versions and import jobs, Cloud Logging project and organization
 sink management, Firebase Auth accounts, IAM service-account/key management and direct access-token
 issuance, IAM project and organization custom-role management, and GCS bucket/object
 operations are integrated. Bindings to stored custom roles grant their `includedPermissions`
@@ -40,7 +40,9 @@ REST and gRPC; see the [sink IAM inventory](services/logging.md#sink-management-
 5. Implement `resource` with exact accepted names, service/type/name CEL attributes,
    and the existing policy storage key. Return empty for resources owned by other
    adapters. Use `IamResource.projectChild` for project inheritance; do not expose
-   internal policy keys to CEL. Versioned resources can have a parent policy key.
+   internal policy keys to CEL. Versioned resources can have a parent policy key. A resource that
+   inherits a policy between its own and the project's, such as a Cloud KMS key's key ring, lists it in
+   `parentPolicyResources`.
    Set `IamResource.inheritOrganizationPolicy` only when recorded organization
    ancestry is supported by the service. It defaults to false for existing adapters.
 6. Contribute a finite predefined role map and exact `basicRoles` slices. Basic-role
@@ -245,6 +247,28 @@ assertions, observed Pub/Sub delivery after permitted/denied runs, JSON null
 normalization, domain-scoped project names, and disabled-mode controls. The compatibility workflow includes it
 in the isolated enforcing native run. See the [Scheduler inventory](services/scheduler.md#iam-enforcement)
 for local condition semantics and unsupported targets.
+
+### Cloud KMS evidence
+
+- The [KMS v1 REST reference](https://docs.cloud.google.com/kms/docs/reference/rest): each method's
+  "Authorization requires the following IAM permission on the specified resource" names its permission and
+  target; `cryptoKeyVersions.import` names `cloudkms.cryptoKeyVersions.create` on `parent`,
+  `cloudkms.cryptoKeyVersions.update` on `cryptoKeyVersion` and `useToImport` on `importJob`.
+- The [audit logging page](https://docs.cloud.google.com/kms/docs/audit-logging) for the methods whose reference
+  names no permission (`UpdateCryptoKey`, `UpdateCryptoKeyVersion`, the policy methods), and
+  [generating random bytes](https://docs.cloud.google.com/kms/docs/generate-random) for
+  `cloudkms.locations.generateRandomBytes` on the location.
+- [Cloud KMS roles](https://docs.cloud.google.com/iam/docs/roles-permissions/cloudkms) and the role metadata of the
+  IAM roles API for the eleven predefined roles and the basic roles; the
+  [permissions and roles page](https://docs.cloud.google.com/kms/docs/reference/permissions-and-roles) for key ring
+  inheritance and the absence of key version policies.
+- A 2026 REST call denied on a key: `HTTP 403 PERMISSION_DENIED: Permission 'cloudkms.cryptoKeyVersions.useToEncrypt'
+  denied on resource 'projects/.../keyRings/x/cryptoKeys/y' (or it may not exist).` The error details of a denial
+  have not been checked.
+
+`CloudKmsIamAuthorizationAdapterServiceTest` inventories the REST handlers and served RPCs.
+`CloudKmsIamEnforceIntegrationTest` uses generated gRPC clients and REST JSON: a removed project binding denies the
+next call, key and key ring policies grant only the keys under them, and policy methods need their permissions.
 
 ### Firebase Auth evidence
 
