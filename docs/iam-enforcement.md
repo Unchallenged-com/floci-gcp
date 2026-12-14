@@ -7,7 +7,7 @@ The global-interceptor annotation also covers Quarkus-managed registrations.
 An annotation alone does not cover the dynamically bound controllers.
 
 Resource Manager projects, Cloud Billing project billing-info reads, Cloud Run v2 services and revisions, Secret Manager
-secrets and versions, Pub/Sub, Cloud Scheduler jobs, Cloud Logging project and organization
+secrets and versions, Pub/Sub, Cloud Scheduler jobs, Cloud SQL Admin API methods, Cloud Logging project and organization
 sink management, Firebase Auth accounts, IAM service-account/key management and direct access-token
 issuance, IAM project and organization custom-role management, and GCS bucket/object
 operations are integrated. Bindings to stored custom roles grant their `includedPermissions`
@@ -245,6 +245,21 @@ assertions, observed Pub/Sub delivery after permitted/denied runs, JSON null
 normalization, domain-scoped project names, and disabled-mode controls. The compatibility workflow includes it
 in the isolated enforcing native run. See the [Scheduler inventory](services/scheduler.md#iam-enforcement)
 for local condition semantics and unsupported targets.
+
+### Cloud SQL evidence
+
+- [IAM permissions in Cloud SQL](https://docs.cloud.google.com/sql/docs/mysql/iam-permissions): the permissions of
+  each Admin API method, and "All permissions are applied to the project. You cannot apply different permissions
+  based on the instance or other lower-level object." The page has no row for connect.get, users.get or
+  tiers.list; `gcloud sql tiers list` needs none.
+- The role metadata of the IAM roles API for the predefined Cloud SQL roles and the basic roles.
+- Denials recorded in 2024 and 2025: `Error 403: boss::NOT_AUTHORIZED: Not authorized to access resource.
+  Possibly missing permission cloudsql.instances.get on resource instances/..., forbidden`, answered to a
+  connect-settings read, and the same message with `cloudsql.instances.connect` for `generateEphemeral`. No
+  record shows a method that names no instance; those name the project.
+
+`CloudSqlIamAuthorizationAdapterServiceTest` inventories the REST handlers; `CloudSqlIamEnforceIntegrationTest`
+covers a removed binding and the editor and admin roles; `CloudSqlIamDisabledIntegrationTest` the default mode.
 
 ### Firebase Auth evidence
 

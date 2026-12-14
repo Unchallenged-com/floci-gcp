@@ -118,6 +118,45 @@ removes the volume when the instance is deleted; `persistent`, `hybrid`, and `wa
 default. When `floci-gcp.storage.host-persistent-path` is absolute, instance data is bind-mounted under
 `{hostPersistentPath}/cloudsql/{project}/{instance}`.
 
+## IAM enforcement
+
+With `floci-gcp.services.iam.authorization-mode=enforce`, REST requests made with emulator-issued
+service-account or federated credentials evaluate the project's allow policy before the call runs, on every
+path (`/v1`, `/v1beta4`, `/sql/v1beta4`). Disabled mode, the default, evaluates nothing. Anonymous and
+external credentials are not evaluated, as on the other enforced services.
+
+Each method checks the permissions
+[IAM permissions in Cloud SQL](https://docs.cloud.google.com/sql/docs/mysql/iam-permissions) lists for it.
+"All permissions are applied to the project": Cloud SQL has no instance policies, so every check reads the
+project's policy, and IAM conditions see the instance as `sqladmin.googleapis.com/Instance`
+`projects/{project}/instances/{instance}`.
+
+| Method | Permissions |
+|--------|-------------|
+| instances.insert | `cloudsql.instances.create` |
+| instances.list | `cloudsql.instances.list` |
+| instances.get, connect.get | `cloudsql.instances.get` |
+| instances.patch | `cloudsql.instances.get`, `cloudsql.instances.update` |
+| instances.update | `cloudsql.instances.update` |
+| instances.delete | `cloudsql.instances.delete` |
+| databases.insert, list, get, update, delete | `cloudsql.databases.{create,list,get,update,delete}` |
+| databases.patch | `cloudsql.databases.update`, `cloudsql.databases.get` |
+| users.insert, list, get, update, delete | `cloudsql.users.{create,list,get,update,delete}` |
+| operations.get | `cloudsql.instances.get` |
+| operations.list | `cloudsql.instances.get`, `cloudsql.instances.list` |
+| tiers.list, flags.list | None |
+
+The page lists neither connect.get nor users.get: connect.get checks `cloudsql.instances.get`, the
+permission Cloud SQL names when it refuses connect settings, and users.get checks `cloudsql.users.get`. A
+denied call answers `403 PERMISSION_DENIED` with Cloud SQL's message, `boss::NOT_AUTHORIZED: Not authorized to
+access resource. Possibly missing permission {permission} on resource instances/{instance}.`, and the legacy
+`forbidden` reason; an insert names the instance it would create, and a call that names no instance names the
+project.
+
+Predefined roles are restricted to the permissions above, from the role metadata of the IAM roles API:
+`roles/cloudsql.admin`, `editor`, `viewer`, `client`, `instanceUser` and `studioUser`. Owner and editor grant
+all of them; viewer grants the `get` and `list` permissions.
+
 ## Limitations
 
 - User passwords are accepted for Admin API compatibility but are not persisted or returned.
@@ -131,4 +170,4 @@ default. When `floci-gcp.storage.host-persistent-path` is absolute, instance dat
 
 - SQL Server instances
 - Backups, SSL cert operations, import/export, failover, replicas, and maintenance operations
-- IAM policy methods for Cloud SQL resources
+- Instance-level IAM policies, which Cloud SQL does not have either

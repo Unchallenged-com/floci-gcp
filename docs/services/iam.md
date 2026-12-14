@@ -25,6 +25,7 @@ which mode is active and the supported service list.
 | GCS buckets | Supported REST bucket metadata, IAM-policy, retention-lock, storage-layout, and notification operations; bucket `testIamPermissions` filters its response |
 | GCS objects | Supported REST JSON and XML reads, writes, updates, deletes, listing, compose, copy, rewrite, move, restore, resumable uploads, and XML multipart uploads |
 | Pub/Sub | REST JSON and gRPC topic, subscription, snapshot, and policy methods; `testIamPermissions` filters its response |
+| Cloud SQL | Admin API REST JSON instance, database, user, operation and connect-settings methods on the project's policy. See [Cloud SQL IAM enforcement](cloud-sql-postgres.md#iam-enforcement) |
 | Cloud Scheduler | REST JSON and gRPC job create/get/list/update/delete/pause/resume/run; project policy inheritance. See [Scheduler IAM enforcement](scheduler.md#iam-enforcement) |
 | Cloud Logging sinks | REST JSON and gRPC create/get/list/update/delete for project and organization sinks. Folder and billing-account parents fail closed for evaluated callers; sink IAM policy methods fail closed in enforce mode. See [Sink management IAM](logging.md#sink-management-iam) |
 | Cloud Logging entry listing | REST JSON and gRPC `ListLogEntries`, on each of its `resourceNames`; Data Access audit entries need `logging.privateLogEntries.list`. See [Entry listing IAM](logging.md#entry-listing-iam) |
@@ -46,7 +47,7 @@ For plaintext gRPC, Google credentials may refuse an insecure channel before the
 request reaches the emulator; use a fixed authorization header with the SDK's
 no-credentials provider, or use the emulator's TLS transport.
 Anonymous requests and external credentials bypass Resource Manager, Cloud Run,
-Cloud Logging sinks and entry listing, Secret Manager, Pub/Sub, Firebase Auth, and IAM service-account evaluation.
+Cloud Logging sinks and entry listing, Secret Manager, Pub/Sub, Cloud SQL, Firebase Auth, and IAM service-account evaluation.
 GCS evaluation treats those callers as anonymous so `allUsers` policies
 work. In enforce mode, an unknown or expired Floci-issued token receives
 `UNAUTHENTICATED`; an evaluated caller without a matching grant receives
