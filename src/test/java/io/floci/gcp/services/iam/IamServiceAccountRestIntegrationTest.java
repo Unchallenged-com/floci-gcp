@@ -156,4 +156,74 @@ class IamServiceAccountRestIntegrationTest {
                 .then().statusCode(404)
                 .body("error.status", equalTo("NOT_FOUND"));
     }
+
+    // https://docs.cloud.google.com/iam/docs/keys-disable-enable: keys.disable and keys.enable answer an
+    // empty JSON object, and the ServiceAccountKey "disabled" field ("The key status.") is set while the key
+    // is disabled, which proto3 JSON omits while false. Disabled keys stay listed: "You can view disabled keys
+    // in the Google Cloud console".
+    @Test
+    void disableAndEnableAKeyToggleItsDisabledField() {
+        String sa = create("keytoggle", Map.of());
+        String keyId = given().contentType("application/json").body(Map.of())
+                .when().post(sa + "/keys")
+                .then().statusCode(200)
+                .body("$", not(hasKey("disabled")))
+                .extract().path("keyId");
+        String key = sa + "/keys/" + keyId;
+
+        given().contentType("application/json").body(Map.of())
+                .when().post(key + ":disable")
+                .then().statusCode(200)
+                .body("$", equalTo(Map.of()));
+        given().when().get(key)
+                .then().statusCode(200)
+                .body("disabled", equalTo(true));
+        given().when().get(sa + "/keys")
+                .then().statusCode(200)
+                .body("keys.find { it.keyId == '" + keyId + "' }.disabled", equalTo(true));
+
+        given().contentType("application/json").body(Map.of())
+                .when().post(key + ":enable")
+                .then().statusCode(200)
+                .body("$", equalTo(Map.of()));
+        given().when().get(key)
+                .then().statusCode(200)
+                .body("$", not(hasKey("disabled")));
+    }
+
+    // gcloud iam service-accounts keys disable and enable address the key through the "-" wildcard
+    // (EraseProjectHook), and say "If the service account does not exist, this command returns a
+    // PERMISSION_DENIED error", as the iam-v1 reference documents for a missing key under "-".
+    @Test
+    void keyDisableAcceptsTheWildcardProjectAndReportsAMissingKey() {
+        String email = "keywildcard@" + PROJECT + ".iam.gserviceaccount.com";
+        String sa = create("keywildcard", Map.of());
+        String keyId = given().contentType("application/json").body(Map.of())
+                .when().post(sa + "/keys")
+                .then().statusCode(200)
+                .extract().path("keyId");
+
+        given().contentType("application/json").body(Map.of())
+                .when().post("/v1/projects/-/serviceAccounts/" + email + "/keys/" + keyId + ":disable")
+                .then().statusCode(200);
+        given().when().get(sa + "/keys/" + keyId)
+                .then().statusCode(200)
+                .body("disabled", equalTo(true));
+
+        for (String method : new String[] {"disable", "enable"}) {
+            given().contentType("application/json").body(Map.of())
+                    .when().post(sa + "/keys/missing:" + method)
+                    .then().statusCode(404)
+                    .body("error.status", equalTo("NOT_FOUND"));
+            given().contentType("application/json").body(Map.of())
+                    .when().post("/v1/projects/-/serviceAccounts/" + email + "/keys/missing:" + method)
+                    .then().statusCode(403)
+                    .body("error.status", equalTo("PERMISSION_DENIED"));
+            given().contentType("application/json").body(Map.of())
+                    .when().post("/v1/projects/-/serviceAccounts/missing@" + PROJECT
+                            + ".iam.gserviceaccount.com/keys/" + keyId + ":" + method)
+                    .then().statusCode(403)
+                    .body("error.status", equalTo("PERMISSION_DENIED"));
+        }
+    }
 }
