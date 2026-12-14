@@ -111,6 +111,22 @@ public class IamAuthorizationService {
         authorize(authorization, adapter, List.of(check));
     }
 
+    /**
+     * The current caller when it fails {@code check}, for a service that reports the refusal in the call's result
+     * rather than refusing the call; empty when it passes or its calls are not evaluated.
+     */
+    public Optional<IamPrincipal> currentRefusal(IamAuthorizationAdapter adapter, IamPermissionCheck check) {
+        if (!enabled()) {
+            return Optional.empty();
+        }
+        IamPrincipalResolver.Resolution resolution = principals.resolve(currentAuthorization());
+        if (!adapter.requiresPolicyEvaluation(resolution.kind())
+                || allowed(resolution.principal(), check.permission(), check.resource())) {
+            return Optional.empty();
+        }
+        return Optional.of(resolution.principal());
+    }
+
     /** For trusted in-process service agents, never identities supplied by an HTTP or gRPC caller. */
     public void authorizeServicePrincipal(IamPrincipal principal, IamPermissionCheck check) {
         if (!principal.isAuthenticated() || !principal.member().startsWith("serviceAccount:")) {

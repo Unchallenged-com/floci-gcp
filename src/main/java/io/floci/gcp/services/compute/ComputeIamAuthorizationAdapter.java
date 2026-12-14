@@ -2,6 +2,8 @@ package io.floci.gcp.services.compute;
 
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.JsonNodes;
+import io.floci.gcp.core.common.ProjectNumbers;
+import io.floci.gcp.services.iam.IamPrincipal;
 import io.floci.gcp.services.iam.IamResource;
 import io.floci.gcp.services.iam.authorization.IamAuthorizationAdapter;
 import io.floci.gcp.services.iam.authorization.IamOperation;
@@ -36,6 +38,9 @@ import java.util.regex.Pattern;
 @ApplicationScoped
 public class ComputeIamAuthorizationAdapter implements IamAuthorizationAdapter {
     private static final String SERVICE = "compute.googleapis.com";
+    private static final String IAM_SERVICE = "iam.googleapis.com";
+    private static final String DEFAULT_ACCOUNT = "-compute@developer.gserviceaccount.com";
+    private static final String ACCOUNT_DOMAIN = ".iam.gserviceaccount.com";
     private static final String SEGMENT = "[^/:]+";
     private static final Set<String> POLICY_COLLECTIONS =
             Set.of("instances", "disks", "images", "snapshots", "subnetworks", "resourcePolicies");
@@ -656,6 +661,44 @@ public class ComputeIamAuthorizationAdapter implements IamAuthorizationAdapter {
             checks.add("compute.instances.setServiceAccount " + instance);
         }
         return List.copyOf(checks);
+    }
+
+    /**
+     * {@code iam.serviceAccounts.actAs} on a service account a VM of {@code project} runs as, checked against the
+     * account's own policy, then its project's: what the {@code serviceAccounts[].email} field of instances.insert
+     * requires (https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/insert). {@code default}
+     * names the project's Compute Engine default service account. An account placed in no project, which is
+     * neither that account nor one of {@code *.iam.gserviceaccount.com}, is checked against no policy.
+     */
+    IamPermissionCheck actAs(String project, String email) {
+        String number = ProjectNumbers.of(project);
+        String account = email.isEmpty() || email.equals("default") ? number + DEFAULT_ACCOUNT : email;
+        String owner;
+        if (account.endsWith(DEFAULT_ACCOUNT)) {
+            String accountNumber = account.substring(0, account.length() - DEFAULT_ACCOUNT.length());
+            owner = accountNumber.equals(number) ? project : accountNumber;
+        } else if (account.endsWith(ACCOUNT_DOMAIN) && account.indexOf('@') > 0) {
+            owner = account.substring(account.indexOf('@') + 1, account.length() - ACCOUNT_DOMAIN.length());
+        } else {
+            owner = "-";
+        }
+        String name = "projects/" + owner + "/serviceAccounts/" + account;
+        return new IamPermissionCheck("iam.serviceAccounts.actAs",
+                IamResource.projectChild(IAM_SERVICE, "ServiceAccount", name, name));
+    }
+
+    /**
+     * The message of the {@code SERVICE_ACCOUNT_ACCESS_DENIED} error Compute Engine's operation reports when the
+     * caller fails an {@link #actAs} check, with the account and the caller's email.
+     */
+    static String serviceAccountAccessDenied(IamPermissionCheck check, IamPrincipal caller) {
+        String name = check.resource().name();
+        String member = caller.member();
+        String user = member.startsWith("serviceAccount:") || member.startsWith("user:")
+                ? member.substring(member.indexOf(':') + 1) : member;
+        return "The user does not have access to service account '" + name.substring(name.lastIndexOf('/') + 1)
+                + "'.  User: '" + user + "'.  Ask a project owner to grant you the iam.serviceAccountUser role on"
+                + " the service account";
     }
 
     /** A resource named by a URL, a {@code projects/...} name or a name relative to the project. */

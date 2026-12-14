@@ -204,11 +204,11 @@ defines these finite role slices for the implemented permissions:
 |---|---|
 | `roles/iam.serviceAccountAdmin` | Service-account create, get, list, update, delete, disable, enable, getIamPolicy, setIamPolicy |
 | `roles/iam.serviceAccountKeyAdmin` | Key create, get, list, delete; service-account get, list |
-| `roles/iam.serviceAccountUser` | Service-account get, list; `actAs` is not an implemented operation |
+| `roles/iam.serviceAccountUser` | Service-account actAs, get, list |
 | `roles/iam.serviceAccountTokenCreator` | Service-account get, list, getAccessToken, getOpenIdToken, signBlob, signJwt |
 | `roles/iam.workloadIdentityUser` | Service-account get, list, getAccessToken, getOpenIdToken |
 | `roles/viewer` | Service-account get, list, getIamPolicy; key get, list |
-| `roles/editor` | Viewer slice plus service-account create, update, delete, disable, enable and key create, delete |
+| `roles/editor` | Viewer slice plus service-account actAs, create, update, delete, disable, enable and key create, delete |
 | `roles/owner` | Editor slice plus service-account setIamPolicy |
 
 Each listed predefined IAM role also contributes `resourcemanager.projects.get`
@@ -496,7 +496,7 @@ at build or test time.
   are evaluated as requested, so `projects/{number}/...` child resources keep their own
   policy keys.
 - Only declared operation permissions are checked. Dependent service-agent,
-  `actAs`, push-authentication, BigQuery export, CMEK, and other cross-service
+  `actAs` (except on a Compute Engine VM's service account), push-authentication, BigQuery export, CMEK, and other cross-service
   grants are not validated. This emulator cannot prove those configurations work
   in GCP.
 - Shared REST/gRPC interceptors do not hold policy locks through business mutations.
