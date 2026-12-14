@@ -13,7 +13,10 @@ import io.floci.gcp.core.storage.ProjectAwareStorageBackend;
 import io.floci.gcp.services.compute.model.ComputeOperation;
 import io.floci.gcp.services.compute.model.ComputeProject;
 import io.floci.gcp.services.iam.IamPolicyCodec;
+import io.floci.gcp.services.iam.IamPrincipal;
 import io.floci.gcp.services.iam.IamService;
+import io.floci.gcp.services.iam.authorization.IamAuthorizationService;
+import io.floci.gcp.services.iam.authorization.IamPermissionCheck;
 import io.floci.gcp.services.iam.model.StoredPolicy;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -51,11 +54,14 @@ public class ComputeService {
     private final ComputeInstanceRuntime runtime;
     private final ComputeImageCatalog images;
     private final IamService iamService;
+    private final IamAuthorizationService authorization;
+    private final ComputeIamAuthorizationAdapter iamAdapter;
 
     @Inject
     public ComputeService(StorageFactory factory, EmulatorConfig config, ServiceRegistry registry,
                           Instance<ComputeResourceHandler> handlers, LocationCatalog locations,
-                          ComputeInstanceRuntime runtime, ComputeImageCatalog images, IamService iamService) {
+                          ComputeInstanceRuntime runtime, ComputeImageCatalog images, IamService iamService,
+                          IamAuthorizationService authorization, ComputeIamAuthorizationAdapter iamAdapter) {
         this.store = (ProjectAwareStorageBackend<ComputeProject>) factory.<ComputeProject>create("compute", "compute.json", new TypeReference<Map<String, ComputeProject>>() {});
         this.config = config;
         this.registry = registry;
@@ -64,6 +70,8 @@ public class ComputeService {
         this.runtime = runtime;
         this.images = images;
         this.iamService = iamService;
+        this.authorization = authorization;
+        this.iamAdapter = iamAdapter;
     }
     void start(@Observes StartupEvent event) {
         config.services().compute().regions().ifPresent(allowed -> allowed.stream()
@@ -209,6 +217,7 @@ public class ComputeService {
                 }
                 if (status.equals("DONE")) {
                     op.response.put("endTime", Instant.ofEpochMilli(op.readyAt).toString());
+                    if (op.error != null) { op.response.setAll(op.error); }
                     op.finalStates.forEach((key, value) -> {
                         ObjectNode resource = state.resources.get(key);
                         if (resource != null) { resource.put("status", value); }
@@ -399,6 +408,8 @@ public class ComputeService {
             if (LABELLED.contains(c.collection())) {
                 labels(resource.path("labels")); resource.put("labelFingerprint", fingerprint());
             }
+            Optional<ObjectNode> refused = serviceAccountRefusal(c, resource);
+            if (refused.isPresent()) { return operation(c, resource, "insert", requestId, requestKey, refused.get()); }
             handler.create(c, resource);
             c.put(c.key(), resource);
             operationType = "insert";
@@ -423,6 +434,9 @@ public class ComputeService {
                 resource.put("labelFingerprint", fingerprint());
                 operationType = "setLabels";
             } else if (verb.equals("POST") && c.action != null) {
+                Optional<ObjectNode> refused = Set.of("setMetadata", "attachDisk").contains(c.action)
+                        ? serviceAccountRefusal(c, resource) : Optional.empty();
+                if (refused.isPresent()) { return operation(c, resource, c.action, requestId, requestKey, refused.get()); }
                 handler.action(c, resource, c.action, body, query); operationType = c.action;
             } else if ((verb.equals("PATCH") || verb.equals("PUT")) && c.action == null) {
                 handler.update(c, resource, body, verb); operationType = "update";
@@ -550,8 +564,35 @@ public class ComputeService {
         if (op != null && !op.deleted) { return op.response.deepCopy(); }
         throw GcpException.alreadyExists("The request has already completed and its operation was deleted");
     }
+    /**
+     * The error of the operation of a call that creates or changes a VM running as a service account the caller
+     * cannot act as, in enforce mode. Compute Engine accepts the call and fails its operation with
+     * {@code SERVICE_ACCOUNT_ACCESS_DENIED} and HTTP 400, as instances.insert and setMetadata report it; the
+     * Service Account User role is what creating such a VM, attaching a disk to it and setting its metadata need
+     * (https://docs.cloud.google.com/compute/docs/access/iam#the_serviceaccountuser_role).
+     */
+    private Optional<ObjectNode> serviceAccountRefusal(Context c, ObjectNode instance) {
+        if (!c.collection().equals("instances")) { return Optional.empty(); }
+        for (JsonNode account : instance.path("serviceAccounts")) {
+            IamPermissionCheck check = iamAdapter.actAs(c.project, JsonNodes.text(account.path("email"), ""));
+            Optional<IamPrincipal> caller = authorization.currentRefusal(iamAdapter, check);
+            if (caller.isPresent()) {
+                ObjectNode error = object().put("httpErrorStatusCode", 400).put("httpErrorMessage", "BAD REQUEST");
+                error.putObject("error").putArray("errors").addObject().put("code", "SERVICE_ACCOUNT_ACCESS_DENIED")
+                        .put("message", ComputeIamAuthorizationAdapter.serviceAccountAccessDenied(check, caller.get()));
+                return Optional.of(error);
+            }
+        }
+        return Optional.empty();
+    }
     private ObjectNode operation(Context c, ObjectNode resource, String operationType, String requestId, String requestKey) {
+        return operation(c, resource, operationType, requestId, requestKey, null);
+    }
+    /** An operation that ends with {@code error}'s fields when it is not null, having changed nothing. */
+    private ObjectNode operation(Context c, ObjectNode resource, String operationType, String requestId, String requestKey,
+                                 ObjectNode error) {
         ComputeOperation op = new ComputeOperation();
+        op.error = error;
         long now = System.currentTimeMillis();
         long delay = Math.max(2, config.services().compute().operationDelayMs());
         op.startedAt = now + delay / 2;

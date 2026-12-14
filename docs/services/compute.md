@@ -101,8 +101,21 @@ requires for the fields it sets: `compute.disks.create` on the project for a new
 `compute.disks.use` or `compute.disks.useReadOnly` on an existing disk, `compute.subnetworks.use` and
 `compute.subnetworks.useExternalIp` on the subnet (`compute.networks.use` and
 `compute.networks.useExternalIp` on the project without one), `compute.instances.setMetadata` on the project,
-and `compute.instances.setTags`, `setLabels` and `setServiceAccount` on the instance. It does not check
-`iam.serviceAccounts.actAs` on the instance's service account. Public images are readable by every caller.
+and `compute.instances.setTags`, `setLabels` and `setServiceAccount` on the instance. Public images are readable
+by every caller.
+
+Creating a VM that runs as a service account, attaching a disk to it and setting its metadata also need
+`iam.serviceAccounts.actAs` on that account
+([`serviceAccounts[].email`](https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/insert),
+[the Service Account User role](https://docs.cloud.google.com/compute/docs/access/iam#the_serviceaccountuser_role)),
+granted on the account or its project: `roles/iam.serviceAccountUser`, `roles/editor` or `roles/owner`. `default`
+names the project's Compute Engine default service account, `PROJECT_NUMBER-compute@developer.gserviceaccount.com`,
+which needs it as any other account. As on Google Cloud, the call is accepted and its operation fails, having
+changed nothing, with `httpErrorStatusCode` 400, `httpErrorMessage` `BAD REQUEST` and the error
+`SERVICE_ACCOUNT_ACCESS_DENIED`: `The user does not have access to service account '{account}'.  User:
+'{caller}'.  Ask a project owner to grant you the iam.serviceAccountUser role on the service account`. An account
+Floci cannot place in a project, outside `*.iam.gserviceaccount.com` and not a default Compute Engine account, is
+refused.
 
 Instances, disks, images, snapshots, subnetworks and resource policies have policies of their own; the other
 resources inherit their project's. A resource named by its numeric ID is checked against its project's policy

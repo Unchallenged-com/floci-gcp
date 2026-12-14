@@ -169,6 +169,14 @@ class IamServiceAccountAuthorizationServiceTest {
         assertFalse(roles.grants("roles/editor", "iam.serviceAccounts.setIamPolicy"));
         assertFalse(roles.grants("roles/viewer", "iam.serviceAccounts.create"));
         assertFalse(roles.grants("roles/iam.serviceAccountAdmin", "iam.serviceAccountKeys.create"));
+        for (String role : List.of("roles/iam.serviceAccountUser", "roles/editor", "roles/owner")) {
+            assertTrue(roles.grants(role, "iam.serviceAccounts.actAs"), role);
+        }
+        for (String role : List.of("roles/viewer", "roles/iam.serviceAccountAdmin",
+                "roles/iam.serviceAccountKeyAdmin", "roles/iam.serviceAccountTokenCreator",
+                "roles/iam.workloadIdentityUser")) {
+            assertFalse(roles.grants(role, "iam.serviceAccounts.actAs"), role);
+        }
     }
 
     @Test
