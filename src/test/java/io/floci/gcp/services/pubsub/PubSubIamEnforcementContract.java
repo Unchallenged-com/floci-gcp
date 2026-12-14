@@ -7,6 +7,7 @@ import com.google.iam.v1.Policy;
 import com.google.iam.v1.SetIamPolicyRequest;
 import com.google.iam.v1.TestIamPermissionsRequest;
 import com.google.protobuf.ByteString;
+import com.google.protobuf.FieldMask;
 import com.google.pubsub.v1.CreateSnapshotRequest;
 import com.google.pubsub.v1.DeleteSubscriptionRequest;
 import com.google.pubsub.v1.DeleteTopicRequest;
@@ -26,6 +27,7 @@ import com.google.pubsub.v1.Subscription;
 import com.google.pubsub.v1.StreamingPullRequest;
 import com.google.pubsub.v1.StreamingPullResponse;
 import com.google.pubsub.v1.Topic;
+import com.google.pubsub.v1.UpdateSubscriptionRequest;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.ProjectNumbers;
 import io.floci.gcp.core.common.ProjectRegistry;
@@ -46,6 +48,7 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 import java.net.URI;
 import java.time.Instant;
@@ -384,6 +387,65 @@ abstract class PubSubIamEnforcementContract {
                 .body(Map.of("pushConfig", Map.of("pushEndpoint", "https://example.com/rest")))
                 .post("/v1/" + subscription + ":modifyPushConfig").then().statusCode(200);
         assertEquals("https://example.com/rest", service.getSubscription(subscription).getPushEndpoint());
+    }
+
+    @Test
+    void aPushOidcTokenNeedsActAsOnItsServiceAccount() {
+        String topic = project + "/topics/push";
+        String existing = project + "/subscriptions/existing";
+        String created = project + "/subscriptions/authenticated";
+        service.createTopic(topic);
+        service.createSubscription(existing, topic, 10);
+        String pusher = given().contentType("application/json").body(Map.of("accountId", "pusher"))
+                .post("/v1/" + project + "/serviceAccounts").then().statusCode(200).extract().path("email");
+        grant(project, "roles/pubsub.admin", null);
+        PushConfig push = PushConfig.newBuilder().setPushEndpoint("https://example.com/push")
+                .setOidcToken(PushConfig.OidcToken.newBuilder().setServiceAccountEmail(pusher)).build();
+        Map<String, Object> restPush = Map.of("pushEndpoint", "https://example.com/rest",
+                "oidcToken", Map.of("serviceAccountEmail", pusher));
+        SubscriberGrpc.SubscriberBlockingStub subscriber = SubscriberGrpc.newBlockingStub(caller)
+                .withDeadlineAfter(5, TimeUnit.SECONDS);
+        Subscription create = Subscription.newBuilder().setName(created).setTopic(topic).setPushConfig(push).build();
+        UpdateSubscriptionRequest update = UpdateSubscriptionRequest.newBuilder()
+                .setSubscription(Subscription.newBuilder().setName(existing).setPushConfig(push))
+                .setUpdateMask(FieldMask.newBuilder().addPaths("push_config")).build();
+        ModifyPushConfigRequest modify = ModifyPushConfigRequest.newBuilder()
+                .setSubscription(existing).setPushConfig(push).build();
+
+        if (enforced()) {
+            String denied = "Permission iam.serviceAccounts.actAs denied on " + project + "/serviceAccounts/" + pusher;
+            for (Executable call : List.<Executable>of(() -> subscriber.createSubscription(create),
+                    () -> subscriber.updateSubscription(update), () -> subscriber.modifyPushConfig(modify))) {
+                Status status = assertThrows(StatusRuntimeException.class, call).getStatus();
+                assertEquals(Status.Code.PERMISSION_DENIED, status.getCode());
+                assertEquals(denied, status.getDescription());
+            }
+            given().header("Authorization", credential).contentType("application/json")
+                    .body(Map.of("topic", topic, "pushConfig", restPush)).put("/v1/" + created)
+                    .then().statusCode(403).body("error.status", equalTo("PERMISSION_DENIED"))
+                    .body("error.message", equalTo(denied));
+            given().header("Authorization", credential).contentType("application/json")
+                    .body(Map.of("subscription", Map.of("pushConfig", restPush), "updateMask", "pushConfig"))
+                    .patch("/v1/" + existing).then().statusCode(403).body("error.message", equalTo(denied));
+            given().urlEncodingEnabled(false).header("Authorization", credential).contentType("application/json")
+                    .body(Map.of("pushConfig", restPush)).post("/v1/" + existing + ":modifyPushConfig")
+                    .then().statusCode(403).body("error.message", equalTo(denied));
+            assertThrows(GcpException.class, () -> service.getSubscription(created));
+            assertNull(service.getSubscription(existing).getPushEndpoint());
+            assertNull(service.getSubscription(existing).getPushOidcServiceAccountEmail());
+        }
+
+        given().contentType("application/json").body(Map.of("policy", Map.of("bindings", List.of(Map.of(
+                        "role", "roles/iam.serviceAccountUser", "members", List.of(member))))))
+                .post("/v1/" + project + "/serviceAccounts/" + pusher + ":setIamPolicy").then().statusCode(200);
+        subscriber.createSubscription(create);
+        assertEquals(pusher, service.getSubscription(created).getPushOidcServiceAccountEmail());
+        subscriber.updateSubscription(update);
+        given().urlEncodingEnabled(false).header("Authorization", credential).contentType("application/json")
+                .body(Map.of("pushConfig", restPush)).post("/v1/" + existing + ":modifyPushConfig")
+                .then().statusCode(200);
+        assertEquals("https://example.com/rest", service.getSubscription(existing).getPushEndpoint());
+        assertEquals(pusher, service.getSubscription(existing).getPushOidcServiceAccountEmail());
     }
 
     @Test

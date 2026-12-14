@@ -20,6 +20,9 @@ import io.floci.gcp.core.common.ServiceProtocol;
 import io.floci.gcp.core.common.ServiceRegistry;
 import io.floci.gcp.lifecycle.GrpcServerManager;
 import io.floci.gcp.services.iam.IamService;
+import io.floci.gcp.services.iam.IamServiceAccountAuthorizationAdapter;
+import io.floci.gcp.services.iam.authorization.IamAuthorizationService;
+import io.floci.gcp.services.iam.authorization.IamPermissionCheck;
 import io.floci.gcp.services.iamcredentials.IamCredentialsService;
 import io.floci.gcp.services.pubsub.model.StoredMessage;
 import io.floci.gcp.services.pubsub.model.StoredSnapshot;
@@ -120,6 +123,9 @@ public class PubSubService {
     private final GrpcServerManager grpcServerManager;
     private final IamService iamService;
     private final IamCredentialsService iamCredentialsService;
+    // Null outside the application, where nothing checks iam.serviceAccounts.actAs.
+    private final IamAuthorizationService authorization;
+    private final PubSubIamAuthorizationAdapter iamAdapter;
     private final HttpClient httpClient;
     private final ExecutorService pushDeliveryExecutor;
     private final ScheduledExecutorService pushRetryExecutor;
@@ -135,12 +141,15 @@ public class PubSubService {
     @Inject
     public PubSubService(ServiceRegistry serviceRegistry, EmulatorConfig config,
             StorageFactory storageFactory, GrpcServerManager grpcServerManager, IamService iamService,
-            IamCredentialsService iamCredentialsService) {
+            IamCredentialsService iamCredentialsService, IamAuthorizationService authorization,
+            PubSubIamAuthorizationAdapter iamAdapter) {
         this.serviceRegistry = serviceRegistry;
         this.config = config;
         this.grpcServerManager = grpcServerManager;
         this.iamService = iamService;
         this.iamCredentialsService = iamCredentialsService;
+        this.authorization = authorization;
+        this.iamAdapter = iamAdapter;
         this.httpClient = newPushHttpClient();
         this.pushDeliveryExecutor = Executors.newCachedThreadPool();
         this.pushRetryExecutor = Executors.newScheduledThreadPool(1);
@@ -194,6 +203,8 @@ public class PubSubService {
         this.snapshotStore = snapshotStore;
         this.iamService = iamService;
         this.iamCredentialsService = iamCredentialsService;
+        this.authorization = null;
+        this.iamAdapter = null;
         this.httpClient = newPushHttpClient();
         this.pushDeliveryExecutor = Executors.newCachedThreadPool();
         this.pushRetryExecutor = pushRetryExecutor;
@@ -411,6 +422,7 @@ public class PubSubService {
         }
         SubscriptionFilter.validate(filter);
         requireServiceAccountEmail(pushOidcToken);
+        requireActAs(name, pushOidcToken);
         int deadline = ackDeadlineSeconds > 0 ? ackDeadlineSeconds : 10;
         StoredSubscription sub = new StoredSubscription(name, topicName, deadline);
         sub.setLabels(emptyToNull(labels));
@@ -468,6 +480,7 @@ public class PubSubService {
                 subProto.hasPushConfig() ? subProto.getPushConfig().getPushEndpoint() : null,
                 PushOidcToken.of(subProto.getPushConfig()));
         if (pushConfigChange != null) {
+            requireActAs(stored.getName(), pushConfigChange.token());
             stored.setPushEndpoint(pushConfigChange.endpoint());
             setPushOidcToken(stored, pushConfigChange.token());
         }
@@ -569,6 +582,9 @@ public class PubSubService {
         }
         PushConfigChange pushConfigChange = PushConfigChange.of(updateMaskPaths, replaceAll, stored,
                 blankToNull(pushEndpoint), pushOidcToken);
+        if (pushConfigChange != null) {
+            requireActAs(name, pushConfigChange.token());
+        }
 
         if (replaceAll || masked(updateMaskPaths, "ack_deadline_seconds")) {
             if (ackDeadlineSeconds > 0) {
@@ -632,6 +648,7 @@ public class PubSubService {
         LOG.infof("modifyPushConfig subscription=%s", subName);
         StoredSubscription stored = getSubscription(subName);
         requireServiceAccountEmail(token);
+        requireActAs(subName, token);
         stored.setPushEndpoint(pushEndpoint);
         setPushOidcToken(stored, token);
         subStore.put(subName, stored);
@@ -645,6 +662,23 @@ public class PubSubService {
             }
             return new PushOidcToken(pushConfig.getOidcToken().getServiceAccountEmail(),
                     pushConfig.getOidcToken().getAudience());
+        }
+    }
+
+    /**
+     * In enforce mode, a push config that authenticates as a service account needs {@code iam.serviceAccounts.actAs}
+     * on it: "Pub/Sub requires that the user or service account making the CreateSubscription, UpdateSubscription,
+     * or ModifyPushConfig call to have a role with the iam.serviceAccounts.actAs permission on the push auth service
+     * account" (https://docs.cloud.google.com/pubsub/docs/authenticate-push-subscriptions).
+     */
+    private void requireActAs(String subscription, PushOidcToken token) {
+        if (authorization == null || token == null || blankToNull(token.serviceAccountEmail()) == null) {
+            return;
+        }
+        IamPermissionCheck check = IamServiceAccountAuthorizationAdapter.actAs(
+                GcpResourceNames.parseProject(subscription), token.serviceAccountEmail());
+        if (authorization.currentRefusal(iamAdapter, check).isPresent()) {
+            throw iamAdapter.permissionDenied(check);
         }
     }
 

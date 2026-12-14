@@ -496,7 +496,7 @@ at build or test time.
   are evaluated as requested, so `projects/{number}/...` child resources keep their own
   policy keys.
 - Only declared operation permissions are checked. Dependent service-agent,
-  `actAs` (except on a Compute Engine VM's service account), push-authentication, BigQuery export, CMEK, and other cross-service
+  `actAs` (except on a Compute Engine VM's service account and a Pub/Sub push subscription's), push-authentication, BigQuery export, CMEK, and other cross-service
   grants are not validated. This emulator cannot prove those configurations work
   in GCP.
 - Shared REST/gRPC interceptors do not hold policy locks through business mutations.

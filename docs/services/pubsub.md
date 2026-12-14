@@ -39,7 +39,12 @@ policy, so a condition on `resource.name` can scope creation. Subscription creat
 `pubsub.subscriptions.consume` and, when seeking to a snapshot,
 `pubsub.snapshots.seek`. `ListTopicSubscriptions` and `ListTopicSnapshots` require
 `pubsub.topics.get`; `DetachSubscription` requires
-`pubsub.topics.detachSubscription` on the subscription's topic. `StreamingPull`
+`pubsub.topics.detachSubscription` on the subscription's topic. `CreateSubscription`,
+`UpdateSubscription` and `ModifyPushConfig` setting a push config whose `oidcToken` names a
+service account also require `iam.serviceAccounts.actAs` on that account, granted on the account
+or its project (by `roles/iam.serviceAccountUser`, for example), as
+[Authentication for push subscriptions](https://docs.cloud.google.com/pubsub/docs/authenticate-push-subscriptions)
+documents; a refusal answers `PERMISSION_DENIED` and changes nothing. `StreamingPull`
 requires `pubsub.subscriptions.consume` on the subscription named in its first
 message. Later messages must omit the subscription name. Floci checks active
 streams again before delivering newly available messages and closes a stream
@@ -336,10 +341,10 @@ is an RS256 JWT with `iss` `https://accounts.google.com`, `aud` from `oidc_token
 endpoint when unset), `email` set to `oidc_token.service_account_email` with `email_verified` true, and
 `sub` and `azp` set to the account's numeric unique ID; it expires after one hour. For an account floci IAM
 does not know, the ID is derived from the email, so it is the same on every token. The service account does not have to exist in floci
-IAM, and IAM enforcement does not apply. The token is signed with a key of floci's own; floci does not
-publish its public key, so a receiver has to skip signature verification locally.
-floci does not check `iam.serviceAccounts.actAs` when a push `oidcToken` is configured, unlike Scheduler, which
-rejects restricted callers configuring OIDC targets in enforce mode.
+IAM, and IAM enforcement does not apply to the token itself. The token is signed with a key of floci's own;
+floci does not publish its public key, so a receiver has to skip signature verification locally.
+In enforce mode, configuring the token needs `iam.serviceAccounts.actAs` on the account (see
+[IAM enforcement](#iam-enforcement)).
 
 ## Snapshots
 
