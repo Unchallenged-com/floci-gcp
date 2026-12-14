@@ -18,6 +18,8 @@ public class StoredJob {
 
     private String jobId;
     private String projectId;
+    /** Who ran the job, when the request named an evaluated caller: their own jobs need no jobs.get. */
+    private String userEmail;
     private String location;
     private String query;
     /** PENDING, RUNNING, or DONE. */
@@ -52,6 +54,9 @@ public class StoredJob {
 
     public String getJobId() { return jobId; }
     public void setJobId(String jobId) { this.jobId = jobId; }
+
+    public String getUserEmail() { return userEmail; }
+    public void setUserEmail(String userEmail) { this.userEmail = userEmail; }
 
     public String getProjectId() { return projectId; }
     public void setProjectId(String projectId) { this.projectId = projectId; }

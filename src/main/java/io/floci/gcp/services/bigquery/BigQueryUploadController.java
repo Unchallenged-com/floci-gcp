@@ -79,11 +79,14 @@ public class BigQueryUploadController {
     private final BigQueryService service;
     private final ObjectMapper mapper;
     private final EmulatorConfig config;
+    private final BigQueryAccess access;
     private final Map<String, Session> sessions = new ConcurrentHashMap<>();
 
     @Inject
-    public BigQueryUploadController(BigQueryService service, ObjectMapper mapper, EmulatorConfig config) {
+    public BigQueryUploadController(BigQueryService service, ObjectMapper mapper, EmulatorConfig config,
+            BigQueryAccess access) {
         this.service = service;
+        this.access = access;
         this.mapper = mapper;
         this.config = config;
     }
@@ -114,6 +117,9 @@ public class BigQueryUploadController {
     public Response upload(@PathParam("projectId") String projectId, @QueryParam("uploadType") String uploadType,
                            @HeaderParam("Content-Type") String contentType, byte[] body,
                            @Context UriInfo uriInfo, @Context HttpHeaders headers) {
+        // The IAM filter cannot read this multipart or media body, so jobs.insert's permission is checked here;
+        // the load checks its destination table when it runs.
+        access.require(access.caller(), "bigquery.jobs.create", "projects/" + projectId);
         return start(projectId, uploadType, contentType, body, uriInfo, headers);
     }
 

@@ -1,6 +1,7 @@
 package io.floci.gcp.services.bigquery.model;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.Map;
@@ -17,6 +18,9 @@ public class Job {
     private Map<String, Object> configuration;
     private JobStatus status;
     private Map<String, Object> statistics;
+    /** The email of the user or service account that ran the job. */
+    @JsonProperty("user_email")
+    private String userEmail;
 
     public String getKind() { return kind; }
     public void setKind(String kind) { this.kind = kind; }
@@ -41,4 +45,7 @@ public class Job {
 
     public Map<String, Object> getStatistics() { return statistics; }
     public void setStatistics(Map<String, Object> statistics) { this.statistics = statistics; }
+
+    public String getUserEmail() { return userEmail; }
+    public void setUserEmail(String userEmail) { this.userEmail = userEmail; }
 }

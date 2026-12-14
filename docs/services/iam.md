@@ -26,6 +26,7 @@ which mode is active and the supported service list.
 | GCS objects | Supported REST JSON and XML reads, writes, updates, deletes, listing, compose, copy, rewrite, move, restore, resumable uploads, and XML multipart uploads |
 | Pub/Sub | REST JSON and gRPC topic, subscription, snapshot, and policy methods; `testIamPermissions` filters its response |
 | Cloud KMS | REST JSON and gRPC key ring, key, key version and import job methods, encrypt, decrypt, sign and verify, and `GenerateRandomBytes`; key ring, key and import job policies over the shared IAM gRPC mixin, with key ring inheritance. See [KMS IAM enforcement](kms.md#iam-enforcement) |
+| BigQuery | REST JSON dataset, table, table data and job methods, what jobs read and write, and table policies over REST; dataset policies are their access entries. The Storage Read and Write APIs are not enforced. See [BigQuery IAM enforcement](bigquery.md#iam-enforcement) |
 | Cloud Scheduler | REST JSON and gRPC job create/get/list/update/delete/pause/resume/run; project policy inheritance. See [Scheduler IAM enforcement](scheduler.md#iam-enforcement) |
 | Cloud Logging sinks | REST JSON and gRPC create/get/list/update/delete for project and organization sinks. Folder and billing-account parents fail closed for evaluated callers; sink IAM policy methods fail closed in enforce mode. See [Sink management IAM](logging.md#sink-management-iam) |
 | Cloud Logging entry listing | REST JSON and gRPC `ListLogEntries`, on each of its `resourceNames`; Data Access audit entries need `logging.privateLogEntries.list`. See [Entry listing IAM](logging.md#entry-listing-iam) |
@@ -47,7 +48,7 @@ For plaintext gRPC, Google credentials may refuse an insecure channel before the
 request reaches the emulator; use a fixed authorization header with the SDK's
 no-credentials provider, or use the emulator's TLS transport.
 Anonymous requests and external credentials bypass Resource Manager, Cloud Run,
-Cloud Logging sinks and entry listing, Secret Manager, Pub/Sub, Cloud KMS, Firebase Auth, and IAM service-account evaluation.
+Cloud Logging sinks and entry listing, Secret Manager, Pub/Sub, Cloud KMS, BigQuery, Firebase Auth, and IAM service-account evaluation.
 GCS evaluation treats those callers as anonymous so `allUsers` policies
 work. In enforce mode, an unknown or expired Floci-issued token receives
 `UNAUTHENTICATED`; an evaluated caller without a matching grant receives

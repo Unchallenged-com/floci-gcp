@@ -10,6 +10,7 @@ import io.floci.gcp.core.common.ServiceDescriptor;
 import io.floci.gcp.core.common.ServiceProtocol;
 import io.floci.gcp.core.common.ServiceRegistry;
 import io.floci.gcp.services.bigquery.model.Dataset;
+import io.floci.gcp.services.bigquery.model.DatasetAccessEntry;
 import io.floci.gcp.services.bigquery.model.DatasetReference;
 import io.floci.gcp.services.bigquery.model.ErrorProto;
 import io.floci.gcp.services.bigquery.model.StoredJob;
@@ -22,6 +23,7 @@ import io.floci.gcp.services.bigquery.model.TableSchema;
 import io.floci.gcp.services.bigquery.model.UpdateMode;
 import io.floci.gcp.services.gcs.GcsService;
 import io.floci.gcp.services.gcs.model.GcsObjectMeta;
+import io.floci.gcp.services.iam.IamService;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
@@ -92,12 +94,16 @@ public class BigQueryService {
     private final BigQuerySqlEngine engine;
     private final GcsService gcsService;
     private final BigQueryLoadFiles loadFiles;
+    private final BigQueryAccess access;
+    private final IamService iamService;
 
     @Inject
     public BigQueryService(ServiceRegistry serviceRegistry, EmulatorConfig config,
             StorageFactory storageFactory, DuckSqlEngine duckEngine, GcsService gcsService,
-            BigQueryLoadFiles loadFiles) {
+            BigQueryLoadFiles loadFiles, BigQueryAccess access, IamService iamService) {
         this.serviceRegistry = serviceRegistry;
+        this.access = access;
+        this.iamService = iamService;
         this.config = config;
         this.gcsService = gcsService;
         this.loadFiles = loadFiles;
@@ -133,6 +139,8 @@ public class BigQueryService {
         this.jobStore = jobStore;
         this.serviceRegistry = null;
         this.config = null;
+        this.access = null;
+        this.iamService = null;
     }
 
     void onStart(@Observes StartupEvent ev) {
@@ -145,6 +153,39 @@ public class BigQueryService {
                         BigQueryWriteController.class)
                 .api("bigquery.googleapis.com", "BigQuery API")
                 .build());
+        iamService.registerPolicyResourceResolver("projects/*/datasets/*/tables/*", name -> {
+            String[] parts = name.split("/");
+            getTable(parts[1], parts[3], parts[5]);
+        });
+    }
+
+    /** The current request's caller, for the checks of what a job touches. */
+    private BigQueryAccess.Caller caller() {
+        return access != null ? access.caller() : BigQueryAccess.Caller.UNEVALUATED;
+    }
+
+    /**
+     * A dataset's access entries; empty when it has none or does not exist. The IAM filter asks before the
+     * request's project is set, so the dataset is read as its own project's.
+     */
+    Optional<List<DatasetAccessEntry>> datasetAccess(String projectId, String datasetId) {
+        return RequestScopes.callAs(projectId, () -> datasetStore.get(datasetId).map(Dataset::getAccess));
+    }
+
+    /** A job writing a table needs to create tables in its dataset and to write the table's data. */
+    private void requireTableWrite(BigQueryAccess.Caller caller, String projectId, String datasetId,
+                                   String tableId) {
+        if (access == null || datasetId == null || tableId == null) {
+            return;
+        }
+        String dataset = "projects/" + projectId + "/datasets/" + datasetId;
+        access.require(caller, "bigquery.tables.create", dataset);
+        access.require(caller, "bigquery.tables.updateData", dataset + "/tables/" + baseTableId(tableId));
+    }
+
+    private static String baseTableId(String tableId) {
+        int decorator = tableId.indexOf('$');
+        return decorator >= 0 ? tableId.substring(0, decorator) : tableId;
     }
 
     // ── Datasets ─────────────────────────────────────────────────────────────────
@@ -158,6 +199,9 @@ public class BigQueryService {
         if (datasetStore.get(datasetId).isPresent()) {
             throw GcpException.alreadyExists("Already Exists: Dataset " + projectId + ":" + datasetId)
                     .withReason("duplicate");
+        }
+        if (body.getAccess() == null && access != null) {
+            body.setAccess(access.defaultAccess(caller()));
         }
         String now = nowMillis();
         Map<String, Object> extra = BigQueryMetadata.writable(body.getExtra(), BigQueryMetadata.DATASET_FIELDS);
@@ -336,6 +380,7 @@ public class BigQueryService {
             String tableId = t.getTableReference().getTableId();
             tableStore.delete(tableKey(datasetId, tableId));
             dataStore.delete(tableKey(datasetId, tableId));
+            deleteTablePolicy(projectId, datasetId, tableId);
         }
         datasetStore.delete(datasetId);
         LOG.debugf("deleteDataset project=%s dataset=%s deleteContents=%s", projectId, datasetId, deleteContents);
@@ -513,8 +558,16 @@ public class BigQueryService {
             getTable(projectId, datasetId, tableId);
             tableStore.delete(tableKey(datasetId, tableId));
             dataStore.delete(tableKey(datasetId, tableId));
+            deleteTablePolicy(projectId, datasetId, tableId);
         }
         LOG.debugf("deleteTable project=%s dataset=%s table=%s", projectId, datasetId, tableId);
+    }
+
+    /** A recreated table starts without the policy of the table it replaces. */
+    private void deleteTablePolicy(String projectId, String datasetId, String tableId) {
+        if (iamService != null) {
+            iamService.deletePolicy("projects/" + projectId + "/datasets/" + datasetId + "/tables/" + tableId);
+        }
     }
 
     // ── Table data ───────────────────────────────────────────────────────────────
@@ -803,7 +856,7 @@ public class BigQueryService {
      * Dry runs return an unpersisted job carrying the result schema.
      */
     public StoredJob query(String projectId, String location, String jobId, QueryOptions options) {
-        return query(projectId, new JobLocation(projectId, location), jobId, options);
+        return query(projectId, new JobLocation(projectId, location, caller()), jobId, options);
     }
 
     /**
@@ -811,7 +864,7 @@ public class BigQueryService {
      * carries the error, recorded in the location the job had resolved to when it failed.
      */
     public StoredJob insertQuery(String projectId, String location, String jobId, QueryOptions options) {
-        JobLocation jobLocation = new JobLocation(projectId, location);
+        JobLocation jobLocation = new JobLocation(projectId, location, caller());
         try {
             return query(projectId, jobLocation, jobId, options);
         } catch (GcpException e) {
@@ -819,7 +872,9 @@ public class BigQueryService {
             if (isDuplicateJobId(e) || options.dryRun()) {
                 throw e;
             }
-            return failedJob(projectId, jobLocation.resolved(), jobId, options.sql(), e);
+            StoredJob failed = failedJob(projectId, jobLocation.resolved(), jobId, options.sql(), e);
+            failed.setUserEmail(jobLocation.caller.email());
+            return failed;
         }
     }
 
@@ -853,9 +908,15 @@ public class BigQueryService {
                         options.defaultDatasetId())
                 : null;
 
+        TableReference destinationTable = options.destinationTable();
+        if (destinationTable != null && access != null) {
+            requireTableWrite(jobLocation.caller, projectId, destinationTable.getDatasetId(),
+                    destinationTable.getTableId());
+        }
         StoredJob job = new StoredJob();
         job.setJobId(resolvedJobId);
         job.setProjectId(projectId);
+        job.setUserEmail(jobLocation.caller.email());
         job.setLocation(jobLocation.resolved());
         job.setQuery(options.sql());
         job.setState("DONE");
@@ -5358,6 +5419,7 @@ public class BigQueryService {
                                   QueryOptions options, StoredJob job,
                                   JobLocation jobLocation) {
         SqlDialectTranslator.TableRef target = statement.target();
+        requireStatement(projectId, statement, jobLocation.caller);
         switch (statement.kind()) {
             case INSERT, UPDATE, DELETE, MERGE -> {
                 // DML publishes a full replacement row set, so serialize it with appends through staging.
@@ -5452,6 +5514,35 @@ public class BigQueryService {
                 }
             }
             default -> throw QueryEngine.invalidQuery("Unsupported statement " + statement.statementType());
+        }
+    }
+
+    /**
+     * The permission each statement needs on what it changes, as the REST method doing the same change does:
+     * DML writes the target's data, DDL creates, alters or drops a table or a dataset.
+     */
+    private void requireStatement(String projectId, SqlDialectTranslator.Statement statement,
+                                  BigQueryAccess.Caller caller) {
+        if (access == null) {
+            return;
+        }
+        String project = "projects/" + projectId;
+        SqlDialectTranslator.TableRef target = statement.target();
+        String table = target == null ? null
+                : project + "/datasets/" + target.datasetId() + "/tables/" + target.tableId();
+        switch (statement.kind()) {
+            case INSERT, UPDATE, DELETE, MERGE, TRUNCATE ->
+                    access.require(caller, "bigquery.tables.updateData", table);
+            case CREATE_TABLE, CREATE_VIEW ->
+                    access.require(caller, "bigquery.tables.create", project + "/datasets/" + target.datasetId());
+            case ALTER_TABLE, ALTER_VIEW -> access.require(caller, "bigquery.tables.update", table);
+            case DROP_TABLE, DROP_VIEW -> access.require(caller, "bigquery.tables.delete", table);
+            case CREATE_SCHEMA -> access.require(caller, "bigquery.datasets.create", project);
+            case DROP_SCHEMA -> access.require(caller, "bigquery.datasets.delete",
+                    project + "/datasets/" + statement.datasetTarget());
+            default -> {
+                // Statements that change no table, such as SELECT, are checked by the tables they read.
+            }
         }
     }
 
@@ -6474,6 +6565,9 @@ public class BigQueryService {
 
             @Override
             public List<Map<String, Object>> rows(String datasetId, String tableId) {
+                if (jobLocation != null && access != null) {
+                    access.requireQueryRead(jobLocation.caller, projectId, datasetId, tableId);
+                }
                 // A snapshot for the same reason storedRows takes one: the engines iterate these
                 // rows (to estimate bytes, and to evaluate in mock mode) while insertAll can be
                 // appending to the very same list.
@@ -6600,10 +6694,23 @@ public class BigQueryService {
         String create = copyDisposition(config.get("createDisposition"), "createDisposition",
                 Set.of("CREATE_IF_NEEDED", "CREATE_NEVER"), "CREATE_IF_NEEDED");
 
-        JobLocation jobLocation = new JobLocation(projectId, location);
+        BigQueryAccess.Caller caller = caller();
+        if (access != null) {
+            // "Copy tables": bigquery.tables.get and getData on the sources, create and updateData on the target.
+            for (Map<String, Object> source : sourceMaps) {
+                String table = "projects/" + source.get("projectId") + "/datasets/" + source.get("datasetId")
+                        + "/tables/" + baseTableId(String.valueOf(source.get("tableId")));
+                access.require(caller, "bigquery.tables.get", table);
+                access.require(caller, "bigquery.tables.getData", table);
+            }
+            requireTableWrite(caller, String.valueOf(destination.get("projectId")),
+                    (String) destination.get("datasetId"), (String) destination.get("tableId"));
+        }
+        JobLocation jobLocation = new JobLocation(projectId, location, caller);
         StoredJob job = new StoredJob();
         job.setJobId(reserveJobId(projectId, jobId));
         job.setProjectId(projectId);
+        job.setUserEmail(caller.email());
         job.setLocation(jobLocation.resolved());
         job.setJobType("COPY");
         job.setCopyConfiguration(config);
@@ -7095,10 +7202,14 @@ public class BigQueryService {
             config.put("skipLeadingRows", skipLeadingRows);
         }
 
-        JobLocation jobLocation = new JobLocation(projectId, location);
+        BigQueryAccess.Caller caller = caller();
+        requireTableWrite(caller, String.valueOf(destination.get("projectId")),
+                (String) destination.get("datasetId"), (String) destination.get("tableId"));
+        JobLocation jobLocation = new JobLocation(projectId, location, caller);
         StoredJob job = new StoredJob();
         job.setJobId(reserveJobId(projectId, jobId));
         job.setProjectId(projectId);
+        job.setUserEmail(caller.email());
         job.setLocation(jobLocation.resolved());
         job.setJobType("LOAD");
         job.setLoadConfiguration(config);
@@ -7324,9 +7435,12 @@ public class BigQueryService {
         private final String projectId;
         private final boolean explicit;
         private String location;
+        /** The caller that started the job, whose permissions every table the job touches is checked against. */
+        private final BigQueryAccess.Caller caller;
 
-        JobLocation(String projectId, String requested) {
+        JobLocation(String projectId, String requested, BigQueryAccess.Caller caller) {
             this.projectId = projectId;
+            this.caller = caller;
             this.location = requested != null && !requested.isBlank() ? requested : null;
             this.explicit = location != null;
         }
