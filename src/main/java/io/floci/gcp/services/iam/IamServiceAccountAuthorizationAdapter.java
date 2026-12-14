@@ -70,7 +70,7 @@ public class IamServiceAccountAuthorizationAdapter implements IamAuthorizationAd
             "undeleteProvider", "getPoolOperation", "getProviderOperation");
     private static final Set<String> AUDITED = Set.of("CreateServiceAccount", "DeleteServiceAccount",
             "DisableServiceAccount", "EnableServiceAccount", "CreateServiceAccountKey", "DeleteServiceAccountKey",
-            "UpdateServiceAccount", "SetIamPolicy", "GetServiceAccount", "GetServiceAccountKey",
+            "DisableServiceAccountKey", "EnableServiceAccountKey", "UpdateServiceAccount", "SetIamPolicy", "GetServiceAccount", "GetServiceAccountKey",
             "ListServiceAccountKeys", "GenerateAccessToken", "SignJwt", "GetIamPolicy");
 
     private final Instance<IamService> iamService;
@@ -277,7 +277,8 @@ public class IamServiceAccountAuthorizationAdapter implements IamAuthorizationAd
     public Optional<AuditedMethod> auditedMethod(IamOperation operation, AuditRequest request) {
         String method = switch (operation.name()) {
             case "CreateServiceAccount", "DeleteServiceAccount", "DisableServiceAccount", "EnableServiceAccount",
-                    "CreateServiceAccountKey", "DeleteServiceAccountKey" -> operation.name();
+                    "CreateServiceAccountKey", "DeleteServiceAccountKey", "DisableServiceAccountKey",
+                    "EnableServiceAccountKey" -> operation.name();
             case "UpdateServiceAccount" -> "PATCH".equalsIgnoreCase(request.transportMethod())
                     ? "PatchServiceAccount" : "UpdateServiceAccount";
             case "SetIamPolicy" -> "SetIAMPolicy";

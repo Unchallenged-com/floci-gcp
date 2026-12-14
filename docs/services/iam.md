@@ -635,6 +635,12 @@ credentials that were issued based on the key", so tokens already issued keep
 working; to cut them off, disable or delete the account. In `disabled` mode the
 field is stored and returned, and the token endpoint verifies nothing.
 
+Each call writes an Admin Activity audit entry, `google.iam.admin.v1.DisableServiceAccountKey`
+or `EnableServiceAccountKey`, as the
+[IAM audit logging](https://docs.cloud.google.com/iam/docs/audit-logging) page lists them
+(`iam.serviceAccountKeys.disable` and `enable`, `ADMIN_WRITE`). The entry names the key as
+`DeleteServiceAccountKey` entries do; see [Cloud Audit Logs](logging.md#cloud-audit-logs).
+
 ## Workload Identity Pools
 
 `projects.locations.workloadIdentityPools` and their `providers` are served under
