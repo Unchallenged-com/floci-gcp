@@ -36,6 +36,7 @@ public class IamServiceAccountAuthorizationAdapter implements IamAuthorizationAd
             "iam.serviceAccounts.list", "iam.serviceAccounts.setIamPolicy", "iam.serviceAccounts.update");
     private static final Set<String> SERVICE_ACCOUNT_KEY_ADMIN = Set.of(
             "iam.serviceAccountKeys.create", "iam.serviceAccountKeys.delete",
+            "iam.serviceAccountKeys.disable", "iam.serviceAccountKeys.enable",
             "iam.serviceAccountKeys.get", "iam.serviceAccountKeys.list",
             "iam.serviceAccounts.get", "iam.serviceAccounts.list");
     private static final Set<String> SERVICE_ACCOUNT_USER = Set.of(
@@ -172,8 +173,8 @@ public class IamServiceAccountAuthorizationAdapter implements IamAuthorizationAd
                 case "setIamPolicy" -> "SetIamPolicy";
                 case "testIamPermissions" -> "TestIamPermissions";
                 case "signBlob" -> "SignBlob";
-                case "disable" -> "DisableServiceAccount";
-                case "enable" -> "EnableServiceAccount";
+                case "disable" -> key ? "DisableServiceAccountKey" : "DisableServiceAccount";
+                case "enable" -> key ? "EnableServiceAccountKey" : "EnableServiceAccount";
                 default -> throw unsupported("method " + customMethod);
             }, resource);
         }
@@ -205,8 +206,8 @@ public class IamServiceAccountAuthorizationAdapter implements IamAuthorizationAd
 
     @Override
     public List<IamPermissionCheck> checks(IamOperation operation) {
-        if (operation.resource().contains("/keys/") && !Set.of("GetServiceAccountKey", "DeleteServiceAccountKey")
-                .contains(operation.name())) {
+        if (operation.resource().contains("/keys/") && !Set.of("GetServiceAccountKey", "DeleteServiceAccountKey",
+                "DisableServiceAccountKey", "EnableServiceAccountKey").contains(operation.name())) {
             throw unsupported("operation " + operation.name() + " on " + operation.resource());
         }
         String permission = switch (operation.name()) {
@@ -221,6 +222,8 @@ public class IamServiceAccountAuthorizationAdapter implements IamAuthorizationAd
             case "GetServiceAccountKey" -> "iam.serviceAccountKeys.get";
             case "ListServiceAccountKeys" -> "iam.serviceAccountKeys.list";
             case "DeleteServiceAccountKey" -> "iam.serviceAccountKeys.delete";
+            case "DisableServiceAccountKey" -> "iam.serviceAccountKeys.disable";
+            case "EnableServiceAccountKey" -> "iam.serviceAccountKeys.enable";
             case "GetIamPolicy" -> isWorkloadIdentityPool(operation.resource())
                     ? WORKLOAD_IDENTITY + "getIamPolicy" : "iam.serviceAccounts.getIamPolicy";
             case "SetIamPolicy" -> isWorkloadIdentityPool(operation.resource())
@@ -453,7 +456,8 @@ public class IamServiceAccountAuthorizationAdapter implements IamAuthorizationAd
         Set<String> editor = Stream.concat(viewer.stream(), Stream.concat(
                 Stream.of("iam.serviceAccounts.create", "iam.serviceAccounts.update", "iam.serviceAccounts.delete",
                         "iam.serviceAccounts.disable", "iam.serviceAccounts.enable",
-                        "iam.serviceAccountKeys.create", "iam.serviceAccountKeys.delete"),
+                        "iam.serviceAccountKeys.create", "iam.serviceAccountKeys.delete",
+                        "iam.serviceAccountKeys.disable", "iam.serviceAccountKeys.enable"),
                 withAliases(WORKLOAD_IDENTITY_ADMIN).stream()
                         .filter(permission -> !permission.endsWith(".setIamPolicy"))))
                 .collect(Collectors.toUnmodifiableSet());

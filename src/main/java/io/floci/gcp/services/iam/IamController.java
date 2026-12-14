@@ -219,10 +219,16 @@ public class IamController {
     @SuppressWarnings("unchecked")
     private Response handleCustomMethod(IamPath p, Map<String, Object> body) {
         if ("disable".equals(p.customMethod()) || "enable".equals(p.customMethod())) {
-            if (p.identifier().contains("/")) {
+            boolean disabled = "disable".equals(p.customMethod());
+            if (!p.identifier().contains("/")) {
+                service.setServiceAccountDisabled(p.project(), p.identifier(), disabled);
+                return Response.ok(Map.of()).build();
+            }
+            KeySubPath ksp = parseKeySubPath(p.identifier());
+            if (ksp.keyId() == null || ksp.email().contains("/") || ksp.keyId().contains("/")) {
                 return Response.status(Response.Status.NOT_FOUND).build();
             }
-            service.setServiceAccountDisabled(p.project(), p.identifier(), "disable".equals(p.customMethod()));
+            service.setKeyDisabled(p.project(), ksp.email(), ksp.keyId(), disabled);
             return Response.ok(Map.of()).build();
         }
         String resource = "testIamPermissions".equals(p.customMethod())

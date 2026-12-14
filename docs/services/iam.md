@@ -165,6 +165,8 @@ at the exact Google API method contract. `P` is `projects/{project}`; `SA` is
 | [keys.list](https://docs.cloud.google.com/iam/reference/rest/v1/projects.serviceAccounts.keys/list) | `iam.serviceAccountKeys.list` | SA | REST GET |
 | [keys.get](https://docs.cloud.google.com/iam/reference/rest/v1/projects.serviceAccounts.keys/get) | `iam.serviceAccountKeys.get` | K | REST GET |
 | [keys.delete](https://docs.cloud.google.com/iam/reference/rest/v1/projects.serviceAccounts.keys/delete) | `iam.serviceAccountKeys.delete` | K | REST DELETE |
+| [keys.disable](https://docs.cloud.google.com/iam/docs/reference/rest/v1/projects.serviceAccounts.keys/disable) | `iam.serviceAccountKeys.disable` | K | REST POST |
+| [keys.enable](https://docs.cloud.google.com/iam/docs/reference/rest/v1/projects.serviceAccounts.keys/enable) | `iam.serviceAccountKeys.enable` | K | REST POST |
 | [getIamPolicy](https://docs.cloud.google.com/iam/reference/rest/v1/projects.serviceAccounts/getIamPolicy) | `iam.serviceAccounts.getIamPolicy` | SA | REST POST, shared IAM v1 gRPC |
 | [setIamPolicy](https://docs.cloud.google.com/iam/reference/rest/v1/projects.serviceAccounts/setIamPolicy) | `iam.serviceAccounts.setIamPolicy` | SA | REST POST, shared IAM v1 gRPC |
 | [testIamPermissions](https://docs.cloud.google.com/iam/reference/rest/v1/projects.serviceAccounts/testIamPermissions) | No prerequisite permission; filters requested permissions through the evaluator | SA | REST POST, shared IAM v1 gRPC |
@@ -176,7 +178,7 @@ at the exact Google API method contract. `P` is `projects/{project}`; `SA` is
 
 Service-account policies and project policies participate in each account/key
 check. Key operations use the account's policy and owning project, with the key
-name as the evaluation target for get/delete. Account IDs, unique IDs, and the
+name as the evaluation target for get, delete, disable and enable. Account IDs, unique IDs, and the
 `projects/-` wildcard resolve through the existing service-account resolver to a
 canonical email policy key. Authorization resolves names without migrating
 policies. When the canonical email policy is absent, it reads legacy
@@ -202,12 +204,12 @@ defines these finite role slices for the implemented permissions:
 | Role | Supported IAM permission slice |
 |---|---|
 | `roles/iam.serviceAccountAdmin` | Service-account create, get, list, update, delete, disable, enable, getIamPolicy, setIamPolicy |
-| `roles/iam.serviceAccountKeyAdmin` | Key create, get, list, delete; service-account get, list |
+| `roles/iam.serviceAccountKeyAdmin` | Key create, get, list, delete, disable, enable; service-account get, list |
 | `roles/iam.serviceAccountUser` | Service-account get, list; `actAs` is not an implemented operation |
 | `roles/iam.serviceAccountTokenCreator` | Service-account get, list, getAccessToken, getOpenIdToken, signBlob, signJwt |
 | `roles/iam.workloadIdentityUser` | Service-account get, list, getAccessToken, getOpenIdToken |
 | `roles/viewer` | Service-account get, list, getIamPolicy; key get, list |
-| `roles/editor` | Viewer slice plus service-account create, update, delete, disable, enable and key create, delete |
+| `roles/editor` | Viewer slice plus service-account create, update, delete, disable, enable and key create, delete, disable, enable |
 | `roles/owner` | Editor slice plus service-account setIamPolicy |
 
 Each listed predefined IAM role also contributes `resourcemanager.projects.get`
@@ -231,8 +233,7 @@ keys, and policies unchanged; denied credential requests must not issue a token
 or signing response. The existing filters do not hold policy locks across the
 subsequent mutation, so they provide no atomic policy-revocation guarantee.
 
-Service-account undelete, key upload,
-key enable/disable, and IAM v1 signJwt
+Service-account undelete, key upload, and IAM v1 signJwt
 are unimplemented. Only the shared IAM policy gRPC mixin is exposed;
 IAM admin and IAM Credentials gRPC services are not implemented. Non-empty
 credential delegation chains fail with `FAILED_PRECONDITION` for evaluated
@@ -438,7 +439,7 @@ measured against `https://oauth2.googleapis.com/token` in the review of
   delegation. Use the signJwt API instead.", and that delegation is obtained by
   exchanging the signed JWT at the token endpoint. The `kid` header is tried first;
   "if an incorrect Key ID is specified, all keys associated with the service
-  account are tried". Otherwise, including for a deleted key, the response is
+  account are tried". Otherwise, including for a deleted or [disabled](#disabling-a-key) key, the response is
   `invalid_grant` with `Invalid JWT Signature.`, which Google documents for a key
   "not associated with the service account identified by the client email or the
   key that was used has been deleted, disabled, or has expired".
@@ -608,7 +609,31 @@ curl -X POST \
 
 # List keys
 curl http://localhost:4588/v1/projects/floci-local/serviceAccounts/my-sa@floci-local.iam.gserviceaccount.com/keys
+
+# Disable and enable a key
+curl -X POST -H "Content-Type: application/json" -d '{}' \
+  http://localhost:4588/v1/projects/floci-local/serviceAccounts/my-sa@floci-local.iam.gserviceaccount.com/keys/KEY_ID:disable
+curl -X POST -H "Content-Type: application/json" -d '{}' \
+  http://localhost:4588/v1/projects/floci-local/serviceAccounts/my-sa@floci-local.iam.gserviceaccount.com/keys/KEY_ID:enable
 ```
+
+### Disabling a key
+
+`serviceAccounts.keys.disable` and `serviceAccounts.keys.enable` set the key's
+`disabled` field, which responses include only while it is `true`, as proto3 JSON
+omits a `false` field. Both return an empty JSON object, and a disabled key stays
+in `keys.list` and `keys.get`. They accept the `-` project wildcard, which
+`gcloud iam service-accounts keys disable` and `enable` send, with the same
+missing-key answers as `keys.get`. As
+[Disable and enable service account keys](https://docs.cloud.google.com/iam/docs/keys-disable-enable)
+documents, "Disabling a service account key prevents you from using the key to
+authenticate with Google APIs", and "You can enable a disabled key at any time": in
+`enforce` mode, a JWT signed with a disabled key gets `invalid_grant` with
+`Invalid JWT Signature.` at the [token endpoint](#oauth-token-exchange) until the
+key is enabled again. "Disabling a service account key does not revoke short-lived
+credentials that were issued based on the key", so tokens already issued keep
+working; to cut them off, disable or delete the account. In `disabled` mode the
+field is stored and returned, and the token endpoint verifies nothing.
 
 ## Workload Identity Pools
 
