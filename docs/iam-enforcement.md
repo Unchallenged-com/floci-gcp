@@ -7,7 +7,7 @@ The global-interceptor annotation also covers Quarkus-managed registrations.
 An annotation alone does not cover the dynamically bound controllers.
 
 Resource Manager projects, Cloud Billing project billing-info reads, Cloud Run v2 services and revisions, Secret Manager
-secrets and versions, Pub/Sub, Cloud Scheduler jobs, Cloud KMS key rings, keys, key versions and import jobs, BigQuery datasets, tables and jobs, Cloud Logging project and organization
+secrets and versions, Pub/Sub, Cloud Scheduler jobs, Cloud KMS key rings, keys, key versions and import jobs, BigQuery datasets, tables, jobs and Storage Read and Write API calls, Cloud Logging project and organization
 sink management, Firebase Auth accounts, IAM service-account/key management and direct access-token
 issuance, IAM project and organization custom-role management, and GCS bucket/object
 operations are integrated. Bindings to stored custom roles grant their `includedPermissions`
@@ -284,6 +284,13 @@ next call, key and key ring policies grant only the keys under them, and policy 
   for each access entry field and the default entries. [Controlling access](https://docs.cloud.google.com/bigquery/docs/control-access-to-resources-iam)
   for "To set a dataset's access policy: `bigquery.datasets.update`" and the table policy methods.
 - The role metadata of the IAM roles API for the predefined BigQuery roles and the basic roles.
+- The [Storage API RPC reference](https://docs.cloud.google.com/bigquery/docs/reference/storage/rpc/google.cloud.bigquery.storage.v1)
+  for each request field's permission ("Authorization requires the following IAM permission on the specified
+  resource parent: `bigquery.readsessions.create`", "... readSession: `bigquery.tables.getData`", "... readStream:
+  `bigquery.readsessions.getData`", "... name: `bigquery.readsessions.update`", "... name: `bigquery.tables.get`"
+  for GetWriteStream, `bigquery.tables.updateData` for the other write methods), and the
+  [Storage Read API](https://docs.cloud.google.com/bigquery/docs/reference/storage) page for where: "`bigquery.readsessions.create`
+  on the project", "`bigquery.readsessions.getData` on the table or higher".
 - Denials recorded from 2024 to 2026: the REST body of a refused `jobs.insert`, `{"code": 403, "errors":
   [{"domain": "global", "message": "Access Denied: Project <project>: User does not have bigquery.jobs.create
   permission in project <project>.", "reason": "accessDenied"}], "message": "...", "status": "PERMISSION_DENIED"}`;
@@ -293,7 +300,8 @@ next call, key and key ring policies grant only the keys under them, and policy 
   not exist).`; and `Access Denied: Table ...: User does not have permission to query table ..., or perhaps it does
   not exist.` with reason `accessDenied` for a query job, which kept its job ID.
 
-`BigQueryIamAuthorizationAdapterServiceTest` inventories the REST handlers; `BigQueryIamEnforceIntegrationTest`
+`BigQueryIamAuthorizationAdapterServiceTest` inventories the REST handlers and the Storage API methods;
+`BigQueryStorageIamEnforceIntegrationTest` covers read sessions, write streams and an open AppendRows connection; `BigQueryIamEnforceIntegrationTest`
 covers a removed binding, dataset access entries, project owners through the default entries, a table policy,
 a refused query job, DML, DDL, load jobs and dataset creation; `BigQueryIamDisabledIntegrationTest` the default mode.
 

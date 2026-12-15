@@ -531,7 +531,7 @@ public class BigQueryStorageWrite implements Resettable, ContainerTeardown {
             connection.writeStream = request.getWriteStream();
         }
         if (connection.writeStream == null) {
-            throw GcpException.invalidArgument("write_stream must be set on the first request of a connection");
+            throw missingWriteStream();
         }
         String streamName = connection.writeStream;
         Matcher name = streamName(streamName);
@@ -780,6 +780,21 @@ public class BigQueryStorageWrite implements Resettable, ContainerTeardown {
             throw GcpException.notFound("Stream is not found: " + name);
         }
         return stream;
+    }
+
+    /** The first request of an AppendRows connection names no stream. */
+    static GcpException missingWriteStream() {
+        return GcpException.invalidArgument("write_stream must be set on the first request of a connection");
+    }
+
+    /** The table a write stream, {@code _default} included, writes to; a malformed name is refused as the API does. */
+    static String streamTable(String name) {
+        return streamName(name).group(1);
+    }
+
+    /** The table a request names as its parent, refused as the API refuses a malformed one. */
+    static String parentTable(String parent) {
+        return table(parent).name();
     }
 
     private static Matcher streamName(String name) {

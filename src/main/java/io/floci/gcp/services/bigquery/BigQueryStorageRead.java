@@ -107,16 +107,28 @@ public class BigQueryStorageRead {
         return parent.matches() ? parent.group(1) : null;
     }
 
-    public ReadSession createReadSession(CreateReadSessionRequest request) {
+    /** The project a session request names as its parent, refused as the API refuses a malformed one. */
+    static String parent(CreateReadSessionRequest request) {
         if (!PARENT.matcher(request.getParent()).matches()) {
             throw GcpException.invalidArgument("parent must be of the form projects/{project_id}");
         }
-        ReadSession requested = request.getReadSession();
-        Matcher tableName = TABLE.matcher(requested.getTable());
+        return request.getParent();
+    }
+
+    /** The table a session request reads, refused as the API refuses a malformed name. */
+    static Matcher table(CreateReadSessionRequest request) {
+        Matcher tableName = TABLE.matcher(request.getReadSession().getTable());
         if (!tableName.matches()) {
             throw GcpException.invalidArgument(
                     "read_session.table must be of the form projects/{project}/datasets/{dataset}/tables/{table}");
         }
+        return tableName;
+    }
+
+    public ReadSession createReadSession(CreateReadSessionRequest request) {
+        parent(request);
+        ReadSession requested = request.getReadSession();
+        Matcher tableName = table(request);
         DataFormat format = requested.getDataFormat();
         if (format != DataFormat.ARROW && format != DataFormat.AVRO) {
             throw GcpException.invalidArgument("DATA_FORMAT_UNSPECIFIED not supported; use AVRO or ARROW");
@@ -239,6 +251,11 @@ public class BigQueryStorageRead {
                     + " the floci BigQuery emulator resumes ARROW streams only between batches");
         }
         return arrow.subList(index, arrow.size());
+    }
+
+    /** The table the session of a read stream reads; a stream that does not exist is refused as ReadRows refuses it. */
+    String streamTable(String streamName) {
+        return sessionForStream(streamName).resource().getTable();
     }
 
     private Session sessionForStream(String streamName) {

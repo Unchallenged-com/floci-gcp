@@ -1,9 +1,21 @@
 package io.floci.gcp.services.bigquery;
 
+import com.google.cloud.bigquery.storage.v1.AppendRowsRequest;
+import com.google.cloud.bigquery.storage.v1.BatchCommitWriteStreamsRequest;
+import com.google.cloud.bigquery.storage.v1.BigQueryReadGrpc;
+import com.google.cloud.bigquery.storage.v1.BigQueryWriteGrpc;
+import com.google.cloud.bigquery.storage.v1.CreateReadSessionRequest;
+import com.google.cloud.bigquery.storage.v1.CreateWriteStreamRequest;
+import com.google.cloud.bigquery.storage.v1.FinalizeWriteStreamRequest;
+import com.google.cloud.bigquery.storage.v1.FlushRowsRequest;
+import com.google.cloud.bigquery.storage.v1.GetWriteStreamRequest;
+import com.google.cloud.bigquery.storage.v1.ReadSession;
+import com.google.protobuf.Message;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.core.common.JacksonConfig;
 import io.floci.gcp.services.iam.IamResourceHierarchy;
 import io.floci.gcp.services.iam.IamRoleCatalog;
+import io.floci.gcp.services.iam.authorization.IamAuthorizationAdapter;
 import io.floci.gcp.services.iam.authorization.IamAuthorizationRegistry;
 import io.floci.gcp.services.iam.authorization.IamOperation;
 import io.floci.gcp.services.iam.authorization.IamPermissionCheck;
@@ -12,6 +24,8 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 
 import java.lang.reflect.Method;
+import io.grpc.MethodDescriptor;
+
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -79,6 +93,56 @@ class BigQueryIamAuthorizationAdapterServiceTest {
     }
 
     @Test
+    void everyStorageApiMethodChecksThePermissionItsReferenceNamesOnTheTable() {
+        Set<String> methods = Arrays.asList(BigQueryReadGrpc.getServiceDescriptor(),
+                        BigQueryWriteGrpc.getServiceDescriptor()).stream()
+                .flatMap(service -> service.getMethods().stream()).map(MethodDescriptor::getBareMethodName)
+                .collect(Collectors.toSet());
+        assertEquals(Set.of("CreateReadSession", "ReadRows", "SplitReadStream", "CreateWriteStream", "AppendRows",
+                "GetWriteStream", "FinalizeWriteStream", "BatchCommitWriteStreams", "FlushRows"), methods);
+        String stream = TABLE + "/streams/s1";
+        Map<String, Message> writes = new LinkedHashMap<>();
+        writes.put("CreateWriteStream", CreateWriteStreamRequest.newBuilder().setParent(TABLE).build());
+        writes.put("AppendRows", AppendRowsRequest.newBuilder().setWriteStream(TABLE + "/streams/_default").build());
+        writes.put("FinalizeWriteStream", FinalizeWriteStreamRequest.newBuilder().setName(stream).build());
+        writes.put("BatchCommitWriteStreams", BatchCommitWriteStreamsRequest.newBuilder().setParent(TABLE).build());
+        writes.put("FlushRows", FlushRowsRequest.newBuilder().setWriteStream(stream).build());
+        writes.forEach((method, request) -> assertEquals(List.of("bigquery.tables.updateData " + TABLE),
+                checks(adapter.grpcOperation(method, request)), method));
+        assertEquals(List.of("bigquery.tables.get " + TABLE), checks(adapter.grpcOperation("GetWriteStream",
+                GetWriteStreamRequest.newBuilder().setName(TABLE + "/_default").build())));
+        assertEquals(List.of("bigquery.readsessions.create " + PROJECT, "bigquery.tables.getData " + TABLE),
+                checks(adapter.grpcOperation("CreateReadSession", CreateReadSessionRequest.newBuilder()
+                        .setParent(PROJECT).setReadSession(ReadSession.newBuilder().setTable(TABLE)).build())));
+        assertEquals(List.of("bigquery.readsessions.getData " + TABLE),
+                checks(new IamOperation("ReadRows", TABLE)));
+        assertEquals(List.of("bigquery.readsessions.update " + TABLE),
+                checks(new IamOperation("SplitReadStream", TABLE)));
+        // A malformed name is refused as the method refuses it, not mapped to another resource.
+        GcpException malformed = assertThrows(GcpException.class, () -> adapter.grpcOperation("AppendRows",
+                AppendRowsRequest.newBuilder().setWriteStream(PROJECT + "/streams/s1").build()));
+        assertEquals(400, malformed.getHttpStatus());
+        assertThrows(GcpException.class, () -> adapter.grpcOperation("AppendRows",
+                AppendRowsRequest.getDefaultInstance()));
+    }
+
+    @Test
+    void anAppendRowsConnectionsLaterRequestsKeepItsStream() {
+        IamOperation first = adapter.grpcOperation("AppendRows", AppendRowsRequest.newBuilder()
+                .setWriteStream(TABLE + "/_default").build());
+        IamAuthorizationAdapter.GrpcStreamAuthorization authorization = adapter.grpcStreamAuthorization("AppendRows").orElseThrow();
+        assertEquals(first, authorization.requestOperation(AppendRowsRequest.getDefaultInstance(), first));
+        assertEquals(DATASET + "/tables/refunds", authorization.requestOperation(AppendRowsRequest.newBuilder()
+                .setWriteStream(DATASET + "/tables/refunds/_default").build(), first).resource());
+        assertTrue(adapter.grpcStreamAuthorization("CreateWriteStream").isEmpty());
+    }
+
+    private List<String> checks(IamOperation operation) {
+        return adapter.checks(operation).stream().map(check -> check.permission() + " " + check.resource().name())
+                .toList();
+    }
+
+    @Test
     void aTableInheritsItsDatasetsPolicyThenItsProjects() {
         IamResourceHierarchy hierarchy = new IamResourceHierarchy();
         assertEquals(List.of(TABLE, DATASET, PROJECT), hierarchy.policyResourcesFor(adapter.requireResource(TABLE)));
@@ -121,6 +185,13 @@ class BigQueryIamAuthorizationAdapterServiceTest {
             assertFalse(catalog.grants(basic, "bigquery.tables.getData"), basic);
         }
         assertTrue(catalog.grants("roles/owner", "bigquery.datasets.delete"));
+        for (String reader : List.of("roles/bigquery.readSessionUser", "roles/bigquery.user", "roles/bigquery.admin",
+                "roles/owner", "roles/editor", "roles/viewer")) {
+            assertTrue(catalog.grants(reader, "bigquery.readsessions.create"), reader);
+            assertTrue(catalog.grants(reader, "bigquery.readsessions.getData"), reader);
+        }
+        assertFalse(catalog.grants("roles/bigquery.dataViewer", "bigquery.readsessions.create"));
+        assertFalse(catalog.grants("roles/bigquery.readSessionUser", "bigquery.tables.getData"));
         assertFalse(catalog.grants("roles/editor", "bigquery.datasets.delete"));
     }
 
