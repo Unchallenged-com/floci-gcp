@@ -778,7 +778,7 @@ evaluated, as on the other enforced services. The Storage Read and Write gRPC AP
 | jobs.query, jobs.insert, uploads | `bigquery.jobs.create` | The project |
 | jobs.get, getQueryResults | `bigquery.jobs.create` for the caller's own job, `bigquery.jobs.get` for another's | The project |
 | jobs.cancel | `bigquery.jobs.create` for the caller's own job, `bigquery.jobs.update` for another's | The project |
-| jobs.list | `bigquery.jobs.list` for every job, `bigquery.jobs.create` for the caller's own | The project |
+| jobs.list | `bigquery.jobs.list` or `bigquery.jobs.create`; with `allUsers=true`, `bigquery.jobs.list` lists every user's jobs, otherwise the caller's own are listed | The project |
 | jobs.delete | `bigquery.jobs.delete` | The project |
 
 A job is checked on what it does, while it runs:
@@ -792,6 +792,10 @@ A job is checked on what it does, while it runs:
 - A load job, a copy job and a query with a `destinationTable` need `bigquery.tables.create` on the
   destination dataset and `bigquery.tables.updateData` on the destination table; a copy also needs
   `bigquery.tables.get` and `bigquery.tables.getData` on each source.
+
+`jobs.list` with `allUsers=true` returns other users' jobs in full: BigQuery gives "redacted information for jobs
+they did not create" to a caller without `bigquery.jobs.listAll`, and its reference does not say which fields it
+redacts.
 
 Jobs record who ran them in `user_email`. A table inherits its dataset's policy, then its project's. A
 dataset's policy is its `access` entries: `READER`, `WRITER` and `OWNER` are `roles/bigquery.dataViewer`,

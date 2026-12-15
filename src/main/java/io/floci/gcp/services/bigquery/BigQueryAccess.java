@@ -102,12 +102,23 @@ public class BigQueryAccess {
                 project);
     }
 
-    /** Every job with {@code bigquery.jobs.list}; the caller's own with {@code bigquery.jobs.create}. */
-    public List<StoredJob> visibleJobs(Caller caller, String project, List<StoredJob> jobs) {
-        if (!caller.evaluated() || holds(caller, "bigquery.jobs.list", "projects/" + project)) {
+    /**
+     * The jobs jobs.list returns: "Lists all jobs that you started in the specified project", and with
+     * {@code allUsers} "jobs owned by all users in the project", to a caller with {@code bigquery.jobs.list}
+     * (https://docs.cloud.google.com/bigquery/docs/reference/rest/v2/jobs/list). Listing needs
+     * {@code bigquery.jobs.list} or {@code bigquery.jobs.create}, which lists the caller's own jobs.
+     */
+    public List<StoredJob> visibleJobs(Caller caller, String project, List<StoredJob> jobs, boolean allUsers) {
+        if (!caller.evaluated()) {
             return jobs;
         }
-        require(caller, "bigquery.jobs.create", "projects/" + project);
+        boolean lists = holds(caller, "bigquery.jobs.list", "projects/" + project);
+        if (lists && allUsers) {
+            return jobs;
+        }
+        if (!lists) {
+            require(caller, "bigquery.jobs.create", "projects/" + project);
+        }
         return jobs.stream().filter(job -> caller.email().equals(job.getUserEmail())).toList();
     }
 
