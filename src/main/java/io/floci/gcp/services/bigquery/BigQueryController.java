@@ -376,8 +376,8 @@ public class BigQueryController {
     @Path("/{projectId}/jobs")
     public Response listJobs(@PathParam("projectId") String projectId,
             @QueryParam("maxResults") @DefaultValue("0") int maxResults,
-            @QueryParam("pageToken") String pageToken) {
-        List<StoredJob> all = access.visibleJobs(access.caller(), projectId, service.listJobs(projectId));
+            @QueryParam("pageToken") String pageToken, @QueryParam("allUsers") boolean allUsers) {
+        List<StoredJob> all = access.visibleJobs(access.caller(), projectId, service.listJobs(projectId), allUsers);
         PageToken.Page<StoredJob> page = PageToken.paginate(all, maxResults, pageToken);
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("kind", "bigquery#jobList");

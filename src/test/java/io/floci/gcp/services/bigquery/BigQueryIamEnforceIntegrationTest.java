@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.nullValue;
 
@@ -173,6 +174,32 @@ class BigQueryIamEnforceIntegrationTest {
                 .body("error.message", equalTo("Access Denied: Project " + project + ": User does not have "
                         + "bigquery.jobs.get permission in project " + project + "."));
         as(token(other)).get(base + "/jobs").then().statusCode(200).body("jobs", nullValue());
+    }
+
+    @Test
+    void jobsListListsTheCallersJobsUnlessAllUsersIsSet() {
+        String project = project();
+        String base = "/bigquery/v2/projects/" + project;
+        String alice = "alice@" + project + ".iam.gserviceaccount.com";
+        String bob = "bob@" + project + ".iam.gserviceaccount.com";
+        createTable(base, "sales", "orders", null);
+        bindProject(project, Map.of("roles/bigquery.jobUser", alice + "," + bob,
+                "roles/bigquery.dataViewer", alice + "," + bob));
+        for (String caller : List.of(alice, bob)) {
+            as(token(caller)).contentType("application/json").body(Map.of("configuration", Map.of("query",
+                            Map.of("query", "SELECT name FROM sales.orders", "useLegacySql", false))))
+                    .post(base + "/jobs").then().statusCode(200).body("user_email", equalTo(caller));
+        }
+
+        bindProject(project, Map.of("roles/bigquery.resourceViewer", alice, "roles/bigquery.jobUser", bob));
+        as(token(alice)).get(base + "/jobs").then().statusCode(200)
+                .body("jobs.user_email", equalTo(List.of(alice)));
+        as(token(alice)).get(base + "/jobs?allUsers=true").then().statusCode(200)
+                .body("jobs.user_email", containsInAnyOrder(alice, bob));
+        as(token(bob)).get(base + "/jobs?allUsers=true").then().statusCode(200)
+                .body("jobs.user_email", equalTo(List.of(bob)));
+        as(token(bob)).get(base + "/jobs").then().statusCode(200)
+                .body("jobs.user_email", equalTo(List.of(bob)));
     }
 
     @Test
