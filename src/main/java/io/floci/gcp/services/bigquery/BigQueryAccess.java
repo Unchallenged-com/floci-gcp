@@ -76,12 +76,17 @@ public class BigQueryAccess {
     }
 
     /**
-     * A query reading a table needs {@code bigquery.tables.getData} on it, and is refused with the message
-     * BigQuery gives a query, not the one of {@code tabledata.list}.
+     * A query reading a table or view needs {@code bigquery.tables.getData} on it, and is refused with the message
+     * BigQuery gives a query, not the one of {@code tabledata.list}. A table or view that the query of
+     * {@code view} reads is also readable when the table's dataset authorizes that view: "Queries executed against
+     * that view will have read access to views/tables/routines in this dataset"
+     * (https://docs.cloud.google.com/bigquery/docs/reference/rest/v2/datasets).
      */
-    public void requireQueryRead(Caller caller, String project, String dataset, String table) {
+    public void requireQueryRead(Caller caller, String project, String dataset, String table,
+            SqlDialectTranslator.TableRef view) {
         if (caller.evaluated() && !holds(caller, "bigquery.tables.getData",
-                "projects/" + project + "/datasets/" + dataset + "/tables/" + table)) {
+                "projects/" + project + "/datasets/" + dataset + "/tables/" + table)
+                && (view == null || !adapter.authorizesView(project, dataset, view.datasetId(), view.tableId()))) {
             String name = project + ":" + dataset + "." + table;
             throw GcpException.permissionDenied("Access Denied: Table " + name
                     + ": User does not have permission to query table " + name + ", or perhaps it does not exist.")

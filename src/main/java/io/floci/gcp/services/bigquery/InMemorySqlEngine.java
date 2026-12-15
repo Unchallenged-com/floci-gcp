@@ -34,6 +34,7 @@ final class InMemorySqlEngine implements BigQuerySqlEngine {
                     + "\" missing dataset while no default dataset is set in the request.");
         }
         Table table = tables.table(datasetId, ref.tableId());
+        tables.requireRead(datasetId, ref.tableId(), null);
         QueryEngine.Result result = QueryEngine.evaluate(parsed, table.getSchema(),
                 tables.rows(datasetId, ref.tableId()));
         return new Result(result.schema(), request.dryRun() ? List.of() : result.rows(), "SELECT", 0);

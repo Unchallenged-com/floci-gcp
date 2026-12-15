@@ -738,8 +738,19 @@ evaluated, as on the other enforced services. The Storage Read and Write gRPC AP
 
 A job is checked on what it does, while it runs:
 
-- A query needs `bigquery.tables.getData` on every table it reads. A dry run reads no rows and is not
-  checked for them.
+- A query needs `bigquery.tables.getData` on every table and view it reads, and on every table and view a view
+  it reads reads in turn, unless the dataset of that table or view authorizes the view reading it: a `view`
+  access entry naming the view, or a `dataset` entry naming the view's dataset with `targetTypes` `VIEWS`.
+  "Queries executed against that view will have read access to views/tables/routines in this dataset"
+  ([datasets](https://docs.cloud.google.com/bigquery/docs/reference/rest/v2/datasets)), and "To query a view, a
+  user needs to have access to the resources that are accessed by the view's query"
+  ([authorized datasets](https://docs.cloud.google.com/bigquery/docs/authorized-datasets)). An authorization
+  covers what the view's own query reads; a view it reads is authorized, or not, on what that one reads. A table
+  read both directly and through an authorized view still needs the caller's own access. Views are expanded
+  only by the DuckDB engine. Changing the query of an authorized view does not check
+  `bigquery.datasets.update` on the datasets that authorize it, which BigQuery requires
+  ([authorized views](https://docs.cloud.google.com/bigquery/docs/authorized-views)). A dry run reads no rows
+  and is not checked for them.
 - A DML statement (`INSERT`, `UPDATE`, `DELETE`, `MERGE`, `TRUNCATE`) needs `bigquery.tables.updateData` on
   its target; `CREATE TABLE` and `CREATE VIEW` need `bigquery.tables.create` on the dataset, `ALTER`
   `bigquery.tables.update` and `DROP` `bigquery.tables.delete` on the table; `CREATE SCHEMA` needs
@@ -755,8 +766,9 @@ dataset's policy is its `access` entries: `READER`, `WRITER` and `OWNER` are `ro
 `role` is used as given; `userByEmail`, `groupByEmail`, `domain`, `iamMember` and the `allAuthenticatedUsers`
 special group name their members, and the `projectReaders`, `projectWriters` and `projectOwners` groups the
 members of the project's unconditional `roles/viewer`, `roles/editor` and `roles/owner` bindings. `view`,
-`routine` and `dataset` entries, which authorize queries rather than principals, grant nothing, so an
-authorized view does not open its source tables. A dataset without entries has BigQuery's defaults, the
+`routine` and `dataset` entries authorize queries rather than principals: they grant nothing to a caller, and
+let the views they name read the dataset, as above. Routines are not emulated, so a `routine` entry authorizes
+nothing. A dataset without entries has BigQuery's defaults, the
 project's readers, writers and owners, and a dataset an evaluated caller creates without entries gets them, with
 the caller as an owner. Changing the entries needs `bigquery.datasets.update`, as the
 [access control page](https://docs.cloud.google.com/bigquery/docs/control-access-to-resources-iam) says.
