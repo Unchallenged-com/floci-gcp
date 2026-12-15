@@ -6564,10 +6564,14 @@ public class BigQueryService {
             }
 
             @Override
-            public List<Map<String, Object>> rows(String datasetId, String tableId) {
+            public void requireRead(String datasetId, String tableId, SqlDialectTranslator.TableRef view) {
                 if (jobLocation != null && access != null) {
-                    access.requireQueryRead(jobLocation.caller, projectId, datasetId, tableId);
+                    access.requireQueryRead(jobLocation.caller, projectId, datasetId, tableId, view);
                 }
+            }
+
+            @Override
+            public List<Map<String, Object>> rows(String datasetId, String tableId) {
                 // A snapshot for the same reason storedRows takes one: the engines iterate these
                 // rows (to estimate bytes, and to evaluate in mock mode) while insertAll can be
                 // appending to the very same list.

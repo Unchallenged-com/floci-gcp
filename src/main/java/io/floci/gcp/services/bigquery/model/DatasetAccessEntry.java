@@ -15,8 +15,8 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
  *
  * <p><b>Scope.</b> Entries round-trip so that clients and the {@code hashicorp/google} Terraform provider see a
  * stable resource. With IAM enforcement they are the dataset's allow policy
- * ({@link io.floci.gcp.services.bigquery.BigQueryIamAuthorizationAdapter}); {@code view}, {@code routine} and
- * {@code dataset} entries, which authorize queries rather than principals, grant nothing.
+ * ({@link io.floci.gcp.services.bigquery.BigQueryIamAuthorizationAdapter}); {@code view} and {@code dataset}
+ * entries authorize the views they name to read the dataset, and grant nothing to principals.
  *
  * @see <a href="https://cloud.google.com/bigquery/docs/reference/rest/v2/datasets">
  *      datasets resource</a>

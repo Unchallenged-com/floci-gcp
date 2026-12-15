@@ -2,6 +2,9 @@ package io.floci.gcp.services.bigquery;
 
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.services.bigquery.model.DatasetAccessEntry;
+import io.floci.gcp.services.bigquery.model.DatasetAccessEntryTarget;
+import io.floci.gcp.services.bigquery.model.DatasetReference;
+import io.floci.gcp.services.bigquery.model.TableReference;
 import io.floci.gcp.services.iam.IamResource;
 import io.floci.gcp.services.iam.IamService;
 import io.floci.gcp.services.iam.authorization.IamAuthorizationAdapter;
@@ -200,6 +203,33 @@ public class BigQueryIamAuthorizationAdapter implements IamAuthorizationAdapter 
         return Optional.of(policy(access, "projects/" + match.group(1)));
     }
 
+    /**
+     * Whether a dataset's access entries authorize a view of the same project to read it: a {@code view} entry
+     * naming the view, or a {@code dataset} entry naming the view's dataset for {@code VIEWS}, "authorizing all
+     * resources of a particular type in a particular dataset access to this dataset"
+     * (https://docs.cloud.google.com/bigquery/docs/reference/rest/v2/datasets).
+     */
+    boolean authorizesView(String project, String dataset, String viewDataset, String viewTable) {
+        if (bigquery == null) {
+            return false;
+        }
+        for (DatasetAccessEntry entry : bigquery.get().datasetAccess(project, dataset).orElseGet(List::of)) {
+            TableReference view = entry.getView();
+            if (view != null && project.equals(view.getProjectId()) && viewDataset.equals(view.getDatasetId())
+                    && viewTable.equals(view.getTableId())) {
+                return true;
+            }
+            DatasetAccessEntryTarget target = entry.getDataset();
+            DatasetReference authorized = target != null ? target.getDataset() : null;
+            if (authorized != null && project.equals(authorized.getProjectId())
+                    && viewDataset.equals(authorized.getDatasetId()) && target.getTargetTypes() != null
+                    && target.getTargetTypes().contains("VIEWS")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** BigQuery's denial, naming the project, dataset or table as {@code project:dataset.table}. */
     @Override
     public GcpException permissionDenied(IamPermissionCheck check) {
@@ -272,7 +302,7 @@ public class BigQueryIamAuthorizationAdapter implements IamAuthorizationAdapter 
 
     /**
      * The bindings of access entries. View, routine and dataset entries authorize queries rather than principals
-     * and grant nothing here; a project special group grants its role to the members of the project's
+     * and grant nothing here ({@link #authorizesView}); a project special group grants its role to the members of the project's
      * unconditional binding of the basic role it names.
      */
     private StoredPolicy policy(List<DatasetAccessEntry> access, String project) {

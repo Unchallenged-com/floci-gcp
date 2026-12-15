@@ -921,7 +921,7 @@ public class DuckSqlEngine implements BigQuerySqlEngine {
         Set<String> schemas = new HashSet<>();
         Set<SqlDialectTranslator.TableRef> staged = new HashSet<>();
         for (SqlDialectTranslator.TableRef ref : refs) {
-            stageOne(projectId, ref, tables, flociEndpoint, setup, emptySetup, views, schemas, staged,
+            stageOne(projectId, ref, null, tables, flociEndpoint, setup, emptySetup, views, schemas, staged,
                     new LinkedHashSet<>(), unicodeCaseFold, bytes);
         }
         if (!informationSchema.isEmpty()) {
@@ -952,20 +952,34 @@ public class DuckSqlEngine implements BigQuerySqlEngine {
         return new Staging(setup.toString(), emptySetup.toString(), bytes[0]);
     }
 
-    private void stageOne(String projectId, SqlDialectTranslator.TableRef ref, Tables tables, String flociEndpoint,
+    /**
+     * Stages {@code ref}, read by the query of {@code view}, or by the request's query when null. The read is
+     * checked before a table staged already is skipped: the same table may be read directly and through a view.
+     */
+    private void stageOne(String projectId, SqlDialectTranslator.TableRef ref, SqlDialectTranslator.TableRef view,
+                          Tables tables, String flociEndpoint,
                           StringBuilder setup, StringBuilder emptySetup, StringBuilder views, Set<String> schemas,
                           Set<SqlDialectTranslator.TableRef> staged, Set<SqlDialectTranslator.TableRef> expanding,
                           boolean[] unicodeCaseFold, long[] bytes) {
+        boolean wildcard = ref.tableId().endsWith("*");
+        if (!wildcard) {
+            tables.requireRead(ref.datasetId(), ref.tableId(), view);
+        }
         if (staged.contains(ref)) {
+            if (wildcard) {
+                for (Table match : wildcardMatches(projectId, ref, tables)) {
+                    tables.requireRead(ref.datasetId(), match.getTableReference().getTableId(), view);
+                }
+            }
             return;
         }
         if (!expanding.add(ref)) {
             throw SqlDialectTranslator.invalidQuery("View " + projectId + ":" + ref.datasetId() + "." + ref.tableId()
                     + " references itself");
         }
-        if (ref.tableId().endsWith("*")) {
-            stageWildcard(projectId, ref, tables, flociEndpoint, setup, emptySetup, views, schemas, staged, expanding,
-                    unicodeCaseFold, bytes);
+        if (wildcard) {
+            stageWildcard(projectId, ref, view, tables, flociEndpoint, setup, emptySetup, views, schemas, staged,
+                    expanding, unicodeCaseFold, bytes);
             return;
         }
         Table table = tables.table(ref.datasetId(), ref.tableId());
@@ -977,22 +991,23 @@ public class DuckSqlEngine implements BigQuerySqlEngine {
                     .append(";\n");
         }
         if (viewQuery != null) {
-            SqlDialectTranslator.Translation view = SqlDialectTranslator.translate(viewQuery, projectId, projectId,
-                    ref.datasetId(), SqlDialectTranslator.QueryParameters.none(),
+            SqlDialectTranslator.Translation definition = SqlDialectTranslator.translate(viewQuery, projectId,
+                    projectId, ref.datasetId(), SqlDialectTranslator.QueryParameters.none(),
                     dependency -> columnNames(tables, dependency), dependency -> columnFields(tables, dependency));
-            if (!view.duplicateOutputNames().isEmpty()) {
+            if (!definition.duplicateOutputNames().isEmpty()) {
                 throw SqlDialectTranslator.invalidQuery("Duplicate column name '"
-                        + view.duplicateOutputNames().getFirst() + "' in definition of view '"
+                        + definition.duplicateOutputNames().getFirst() + "' in definition of view '"
                         + ref.datasetId() + "." + ref.tableId() + "'");
             }
-            unicodeCaseFold[0] |= view.needsUnicodeCaseFold();
-            for (SqlDialectTranslator.TableRef dependency : view.tables()) {
-                stageOne(projectId, dependency, tables, flociEndpoint, setup, emptySetup, views, schemas, staged,
+            unicodeCaseFold[0] |= definition.needsUnicodeCaseFold();
+            for (SqlDialectTranslator.TableRef dependency : definition.tables()) {
+                stageOne(projectId, dependency, ref, tables, flociEndpoint, setup, emptySetup, views, schemas, staged,
                         expanding, unicodeCaseFold, bytes);
             }
             // Dependencies are appended first, so views stay in an order DuckDB can create them in.
             views.append("CREATE VIEW ").append(DuckTypes.quoteIdentifier(ref.datasetId())).append('.')
-                    .append(DuckTypes.quoteIdentifier(ref.tableId())).append(" AS ").append(view.sql()).append(";\n");
+                    .append(DuckTypes.quoteIdentifier(ref.tableId())).append(" AS ").append(definition.sql())
+                    .append(";\n");
         } else {
             List<Map<String, Object>> rows = tables.rows(ref.datasetId(), ref.tableId());
             bytes[0] += estimateBytes(rows);
@@ -1004,11 +1019,28 @@ public class DuckSqlEngine implements BigQuerySqlEngine {
     }
 
     /** Expands a BigQuery terminal-prefix wildcard into a temporary DuckDB view. */
-    private void stageWildcard(String projectId, SqlDialectTranslator.TableRef wildcard, Tables tables,
+    private void stageWildcard(String projectId, SqlDialectTranslator.TableRef wildcard,
+                               SqlDialectTranslator.TableRef view, Tables tables,
                                String flociEndpoint, StringBuilder setup, StringBuilder emptySetup,
                                StringBuilder views, Set<String> schemas, Set<SqlDialectTranslator.TableRef> staged,
                                Set<SqlDialectTranslator.TableRef> expanding, boolean[] unicodeCaseFold,
                                long[] bytes) {
+        List<Table> matches = wildcardMatches(projectId, wildcard, tables);
+        for (Table match : matches) {
+            String tableId = match.getTableReference().getTableId();
+            stageOne(projectId, new SqlDialectTranslator.TableRef(wildcard.datasetId(), tableId), view, tables,
+                    flociEndpoint, setup, emptySetup, views, schemas, staged, expanding, unicodeCaseFold, bytes);
+        }
+        String ddl = wildcardView(wildcard, matches);
+        setup.append(ddl).append('\n');
+        emptySetup.append(ddl).append('\n');
+        staged.add(wildcard);
+        expanding.remove(wildcard);
+    }
+
+    /** The tables a BigQuery terminal-prefix wildcard matches; a match that is a view, or none, fails the query. */
+    private static List<Table> wildcardMatches(String projectId, SqlDialectTranslator.TableRef wildcard,
+                                               Tables tables) {
         String prefix = wildcard.tableId().substring(0, wildcard.tableId().length() - 1);
         List<Table> candidates = tables.listTables(wildcard.datasetId()).stream()
                 .filter(table -> table.getTableReference() != null
@@ -1028,17 +1060,7 @@ public class DuckSqlEngine implements BigQuerySqlEngine {
             throw GcpException.notFound("Not found: Table " + projectId + ":" + wildcard.datasetId() + "."
                     + wildcard.tableId() + ".");
         }
-
-        for (Table match : matches) {
-            String tableId = match.getTableReference().getTableId();
-            stageOne(projectId, new SqlDialectTranslator.TableRef(wildcard.datasetId(), tableId), tables,
-                    flociEndpoint, setup, emptySetup, views, schemas, staged, expanding, unicodeCaseFold, bytes);
-        }
-        String ddl = wildcardView(wildcard, matches);
-        setup.append(ddl).append('\n');
-        emptySetup.append(ddl).append('\n');
-        staged.add(wildcard);
-        expanding.remove(wildcard);
+        return matches;
     }
 
     private static String wildcardView(SqlDialectTranslator.TableRef wildcard, List<Table> matches) {

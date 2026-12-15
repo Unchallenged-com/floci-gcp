@@ -51,6 +51,13 @@ interface BigQuerySqlEngine {
 
         List<Map<String, Object>> rows(String datasetId, String tableId);
 
+        /**
+         * Checks that the job may read a table or view: one its query names, with a null {@code view}, or one
+         * the query of {@code view} names, which an authorization of that view on the read table's dataset also
+         * allows. Called for each reference, also of a table the query already reads another way.
+         */
+        void requireRead(String datasetId, String tableId, SqlDialectTranslator.TableRef view);
+
         /** Rows of an INFORMATION_SCHEMA view; a missing dataset qualifier throws 404. */
         List<Map<String, Object>> informationSchema(InformationSchema.Ref ref);
     }

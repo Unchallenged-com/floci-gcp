@@ -293,9 +293,15 @@ next call, key and key ring policies grant only the keys under them, and policy 
   not exist).`; and `Access Denied: Table ...: User does not have permission to query table ..., or perhaps it does
   not exist.` with reason `accessDenied` for a query job, which kept its job ID.
 
+- [Authorized views](https://docs.cloud.google.com/bigquery/docs/authorized-views) and
+  [authorized datasets](https://docs.cloud.google.com/bigquery/docs/authorized-datasets): "To query a view, a user
+  needs to have access to the resources that are accessed by the view's query", and the `view` and `dataset` access
+  entries of the [datasets resource](https://docs.cloud.google.com/bigquery/docs/reference/rest/v2/datasets).
+
 `BigQueryIamAuthorizationAdapterServiceTest` inventories the REST handlers; `BigQueryIamEnforceIntegrationTest`
 covers a removed binding, dataset access entries, project owners through the default entries, a table policy,
-a refused query job, DML, DDL, load jobs and dataset creation; `BigQueryIamDisabledIntegrationTest` the default mode.
+a refused query job, DML, DDL, load jobs and dataset creation; `BigQueryAuthorizedViewIamEnforceIntegrationTest`
+authorized views and datasets on the DuckDB engine; `BigQueryIamDisabledIntegrationTest` the default mode.
 
 ### Firebase Auth evidence
 
