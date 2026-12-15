@@ -758,10 +758,10 @@ literal   := 'string' | "string" | integer | float | TRUE | FALSE
 
 ## IAM enforcement
 
-With `floci-gcp.services.iam.authorization-mode=enforce`, REST requests made with emulator-issued
-service-account or federated credentials are checked against the allow policies of the table, dataset and
-project they touch. Disabled mode, the default, evaluates nothing. Anonymous and external credentials are not
-evaluated, as on the other enforced services. The Storage Read and Write gRPC APIs are not enforced.
+With `floci-gcp.services.iam.authorization-mode=enforce`, REST requests and Storage Read and Write API calls
+made with emulator-issued service-account or federated credentials are checked against the allow policies of
+the table, dataset and project they touch. Disabled mode, the default, evaluates nothing. Anonymous and external
+credentials are not evaluated, as on the other enforced services.
 
 | Method | Permission | Target |
 |--------|------------|--------|
@@ -780,6 +780,19 @@ evaluated, as on the other enforced services. The Storage Read and Write gRPC AP
 | jobs.cancel | `bigquery.jobs.create` for the caller's own job, `bigquery.jobs.update` for another's | The project |
 | jobs.list | `bigquery.jobs.list` for every job, `bigquery.jobs.create` for the caller's own | The project |
 | jobs.delete | `bigquery.jobs.delete` | The project |
+| CreateReadSession | `bigquery.readsessions.create`, `bigquery.tables.getData` | The parent project, the table |
+| ReadRows, SplitReadStream | `bigquery.readsessions.getData`, `bigquery.readsessions.update` | The session's table |
+| GetWriteStream | `bigquery.tables.get` | The stream's table |
+| CreateWriteStream, AppendRows, FinalizeWriteStream, FlushRows, BatchCommitWriteStreams | `bigquery.tables.updateData` | The table, or the stream's table |
+
+The Storage API permissions are those its
+[RPC reference](https://docs.cloud.google.com/bigquery/docs/reference/storage/rpc/google.cloud.bigquery.storage.v1)
+names for each request field; a read stream's are checked "on the table or higher"
+([Storage Read API](https://docs.cloud.google.com/bigquery/docs/reference/storage)). Each request of an
+AppendRows connection is checked, those that leave out the stream against the stream the connection writes to,
+so a binding removed while a connection is open refuses its next append. A malformed name, a missing first
+`write_stream` or a read stream that does not exist is refused with the error the method gives it, before any
+check.
 
 A job is checked on what it does, while it runs:
 
@@ -812,12 +825,14 @@ A denied call answers `403 PERMISSION_DENIED` with BigQuery's message and the le
 `Access Denied: Dataset {project}:{dataset}: Permission {permission} denied on dataset {project}:{dataset} (or it
 may not exist).`, or the same for a table, `{project}:{dataset}.{table}`. A query refused a table answers
 `Access Denied: Table {table}: User does not have permission to query table {table}, or perhaps it does not
-exist.`: from `jobs.query` as a 403, from `jobs.insert` as a `DONE` job whose `errorResult` carries it.
+exist.`: from `jobs.query` as a 403, from `jobs.insert` as a `DONE` job whose `errorResult` carries it. A
+refused Storage API call ends with the gRPC status `PERMISSION_DENIED` and the same message.
 
 Predefined roles are restricted to the permissions above, from the role metadata of the IAM roles API:
-`roles/bigquery.admin`, `dataOwner`, `dataEditor`, `dataViewer`, `metadataViewer`, `user`, `jobUser` and
-`resourceViewer`. The basic roles hold no table permission on the project: their holders reach tables through
-the dataset special groups.
+`roles/bigquery.admin`, `dataOwner`, `dataEditor`, `dataViewer`, `metadataViewer`, `user`, `jobUser`,
+`resourceViewer` and `readSessionUser`. The basic roles hold no table permission on the project: their holders
+reach tables through the dataset special groups. The read session permissions are in `readSessionUser`, `user`,
+`admin` and the three basic roles, not in the data roles.
 
 ## Deviations from real BigQuery
 

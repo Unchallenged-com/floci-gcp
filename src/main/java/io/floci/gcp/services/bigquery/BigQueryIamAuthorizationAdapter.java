@@ -1,5 +1,17 @@
 package io.floci.gcp.services.bigquery;
 
+import com.google.cloud.bigquery.storage.v1.AppendRowsRequest;
+import com.google.cloud.bigquery.storage.v1.BatchCommitWriteStreamsRequest;
+import com.google.cloud.bigquery.storage.v1.BigQueryReadGrpc;
+import com.google.cloud.bigquery.storage.v1.BigQueryWriteGrpc;
+import com.google.cloud.bigquery.storage.v1.CreateReadSessionRequest;
+import com.google.cloud.bigquery.storage.v1.CreateWriteStreamRequest;
+import com.google.cloud.bigquery.storage.v1.FinalizeWriteStreamRequest;
+import com.google.cloud.bigquery.storage.v1.FlushRowsRequest;
+import com.google.cloud.bigquery.storage.v1.GetWriteStreamRequest;
+import com.google.cloud.bigquery.storage.v1.ReadRowsRequest;
+import com.google.cloud.bigquery.storage.v1.SplitReadStreamRequest;
+import com.google.protobuf.Message;
 import io.floci.gcp.core.common.GcpException;
 import io.floci.gcp.services.bigquery.model.DatasetAccessEntry;
 import io.floci.gcp.services.iam.IamResource;
@@ -36,6 +48,14 @@ import java.util.regex.Pattern;
  * (https://docs.cloud.google.com/bigquery/docs/reference/rest/v2/datasets). What a job does with tables (the
  * tables a query reads, the statements it runs, load and copy targets) and who may see a job are checked by
  * {@link BigQueryAccess} while the job runs.
+ *
+ * <p>The Storage Read and Write APIs check, over gRPC, the permission their RPC reference names for each request
+ * field (https://docs.cloud.google.com/bigquery/docs/reference/storage/rpc/google.cloud.bigquery.storage.v1):
+ * CreateReadSession {@code bigquery.readsessions.create} on its parent project and {@code bigquery.tables.getData}
+ * on the table; ReadRows and SplitReadStream {@code bigquery.readsessions.getData} and {@code .update} on the
+ * stream, "on the table or higher" (https://docs.cloud.google.com/bigquery/docs/reference/storage), so on the
+ * session's table; GetWriteStream {@code bigquery.tables.get} and every other write method
+ * {@code bigquery.tables.updateData} on the table the stream writes to.
  */
 @ApplicationScoped
 public class BigQueryIamAuthorizationAdapter implements IamAuthorizationAdapter {
@@ -49,6 +69,9 @@ public class BigQueryIamAuthorizationAdapter implements IamAuthorizationAdapter 
     private static final Map<String, String> SPECIAL_GROUPS = Map.of("projectReaders", "roles/viewer",
             "projectWriters", "roles/editor", "projectOwners", "roles/owner");
 
+    /** The permissions of the BigQuery Read Session User role. */
+    private static final Set<String> READ_SESSIONS = Set.of("bigquery.readsessions.create",
+            "bigquery.readsessions.getData", "bigquery.readsessions.update");
     private static final Set<String> METADATA_VIEWER = Set.of("bigquery.datasets.get", "bigquery.tables.get",
             "bigquery.tables.getIamPolicy", "bigquery.tables.list");
     private static final Set<String> DATA_VIEWER = union(METADATA_VIEWER, Set.of("bigquery.tables.getData"));
@@ -57,19 +80,22 @@ public class BigQueryIamAuthorizationAdapter implements IamAuthorizationAdapter 
             "bigquery.tables.updateData"));
     private static final Set<String> DATA_OWNER = union(DATA_EDITOR, Set.of("bigquery.datasets.delete",
             "bigquery.datasets.update", "bigquery.tables.setIamPolicy"));
-    private static final Set<String> ADMIN = union(DATA_OWNER, Set.of("bigquery.jobs.create",
+    private static final Set<String> ADMIN = union(union(DATA_OWNER, READ_SESSIONS), Set.of("bigquery.jobs.create",
             "bigquery.jobs.delete", "bigquery.jobs.get", "bigquery.jobs.list", "bigquery.jobs.update"));
 
     private final Instance<BigQueryService> bigquery;
+    private final Instance<BigQueryStorageRead> reads;
     private final Instance<IamService> policies;
 
     BigQueryIamAuthorizationAdapter() {
-        this(null, null);
+        this(null, null, null);
     }
 
     @Inject
-    public BigQueryIamAuthorizationAdapter(Instance<BigQueryService> bigquery, Instance<IamService> policies) {
+    public BigQueryIamAuthorizationAdapter(Instance<BigQueryService> bigquery, Instance<BigQueryStorageRead> reads,
+            Instance<IamService> policies) {
         this.bigquery = bigquery;
+        this.reads = reads;
         this.policies = policies;
     }
 
@@ -85,7 +111,7 @@ public class BigQueryIamAuthorizationAdapter implements IamAuthorizationAdapter 
 
     @Override
     public Set<String> grpcServices() {
-        return Set.of();
+        return Set.of(BigQueryReadGrpc.SERVICE_NAME, BigQueryWriteGrpc.SERVICE_NAME);
     }
 
     @Override
@@ -127,8 +153,48 @@ public class BigQueryIamAuthorizationAdapter implements IamAuthorizationAdapter 
         throw unsupported("gRPC operation " + method);
     }
 
+    /** A malformed name, or a read stream that does not exist, is refused as the method itself refuses it. */
+    @Override
+    public IamOperation grpcOperation(String method, Message request) {
+        return switch (request) {
+            case CreateReadSessionRequest value -> new IamOperation(method, BigQueryStorageRead.parent(value),
+                    BigQueryStorageRead.table(value).group());
+            case ReadRowsRequest value -> new IamOperation(method, reads.get().streamTable(value.getReadStream()));
+            case SplitReadStreamRequest value -> new IamOperation(method, reads.get().streamTable(value.getName()));
+            case CreateWriteStreamRequest value -> new IamOperation(method,
+                    BigQueryStorageWrite.parentTable(value.getParent()));
+            case BatchCommitWriteStreamsRequest value -> new IamOperation(method,
+                    BigQueryStorageWrite.parentTable(value.getParent()));
+            case GetWriteStreamRequest value -> new IamOperation(method,
+                    BigQueryStorageWrite.streamTable(value.getName()));
+            case FinalizeWriteStreamRequest value -> new IamOperation(method,
+                    BigQueryStorageWrite.streamTable(value.getName()));
+            case FlushRowsRequest value -> new IamOperation(method,
+                    BigQueryStorageWrite.streamTable(value.getWriteStream()));
+            case AppendRowsRequest value when !value.getWriteStream().isEmpty() -> new IamOperation(method,
+                    BigQueryStorageWrite.streamTable(value.getWriteStream()));
+            case AppendRowsRequest value -> throw BigQueryStorageWrite.missingWriteStream();
+            default -> throw unsupported("gRPC operation " + method);
+        };
+    }
+
+    /** An AppendRows connection's later requests may leave out the stream, which they keep writing to. */
+    @Override
+    public Optional<GrpcStreamAuthorization> grpcStreamAuthorization(String method) {
+        if (!method.equals("AppendRows")) {
+            return Optional.empty();
+        }
+        return Optional.of((request, previous) -> previous != null
+                && request instanceof AppendRowsRequest append && append.getWriteStream().isEmpty()
+                ? previous : grpcOperation(method, request));
+    }
+
     @Override
     public List<IamPermissionCheck> checks(IamOperation operation) {
+        if (operation.name().equals("CreateReadSession")) {
+            return List.of(new IamPermissionCheck("bigquery.readsessions.create", target(operation.resource())),
+                    new IamPermissionCheck("bigquery.tables.getData", target(operation.relatedResource())));
+        }
         List<String> permissions = switch (operation.name()) {
             case "datasets.insert" -> List.of("bigquery.datasets.create");
             case "datasets.get" -> List.of("bigquery.datasets.get");
@@ -147,6 +213,11 @@ public class BigQueryIamAuthorizationAdapter implements IamAuthorizationAdapter 
             case "tabledata.list" -> List.of("bigquery.tables.getData");
             case "jobs.query", "jobs.insert" -> List.of("bigquery.jobs.create");
             case "jobs.delete" -> List.of("bigquery.jobs.delete");
+            case "ReadRows" -> List.of("bigquery.readsessions.getData");
+            case "SplitReadStream" -> List.of("bigquery.readsessions.update");
+            case "GetWriteStream" -> List.of("bigquery.tables.get");
+            case "CreateWriteStream", "AppendRows", "FinalizeWriteStream", "FlushRows", "BatchCommitWriteStreams" ->
+                    List.of("bigquery.tables.updateData");
             // datasets.list returns the datasets the caller may get; job reads depend on who ran the job:
             // BigQueryAccess evaluates both against the stored datasets and jobs.
             case "datasets.list", "TestIamPermissions", "jobs.get", "jobs.getQueryResults", "jobs.list",
@@ -230,8 +301,10 @@ public class BigQueryIamAuthorizationAdapter implements IamAuthorizationAdapter 
                 "roles/bigquery.dataEditor", DATA_EDITOR,
                 "roles/bigquery.dataViewer", DATA_VIEWER,
                 "roles/bigquery.metadataViewer", METADATA_VIEWER,
-                "roles/bigquery.user", Set.of("bigquery.datasets.create", "bigquery.datasets.get",
-                        "bigquery.jobs.create", "bigquery.jobs.list", "bigquery.tables.list"),
+                "roles/bigquery.user", union(READ_SESSIONS, Set.of("bigquery.datasets.create",
+                        "bigquery.datasets.get", "bigquery.jobs.create", "bigquery.jobs.list",
+                        "bigquery.tables.list")),
+                "roles/bigquery.readSessionUser", READ_SESSIONS,
                 "roles/bigquery.jobUser", Set.of("bigquery.jobs.create"),
                 "roles/bigquery.resourceViewer", Set.of("bigquery.jobs.get", "bigquery.jobs.list"));
     }
@@ -243,15 +316,15 @@ public class BigQueryIamAuthorizationAdapter implements IamAuthorizationAdapter 
     @Override
     public Map<String, Set<String>> basicRoles() {
         return Map.of(
-                "roles/owner", Set.of("bigquery.datasets.create", "bigquery.datasets.delete", "bigquery.datasets.get",
-                        "bigquery.datasets.update", "bigquery.jobs.create", "bigquery.jobs.delete",
-                        "bigquery.jobs.get", "bigquery.jobs.list", "bigquery.jobs.update",
-                        "bigquery.tables.getIamPolicy", "bigquery.tables.setIamPolicy"),
-                "roles/editor", Set.of("bigquery.datasets.create", "bigquery.datasets.get", "bigquery.jobs.create",
-                        "bigquery.jobs.delete", "bigquery.jobs.get", "bigquery.jobs.list",
-                        "bigquery.tables.getIamPolicy"),
-                "roles/viewer", Set.of("bigquery.datasets.get", "bigquery.jobs.create", "bigquery.jobs.get",
-                        "bigquery.jobs.list", "bigquery.tables.getIamPolicy"));
+                "roles/owner", union(READ_SESSIONS, Set.of("bigquery.datasets.create", "bigquery.datasets.delete",
+                        "bigquery.datasets.get", "bigquery.datasets.update", "bigquery.jobs.create",
+                        "bigquery.jobs.delete", "bigquery.jobs.get", "bigquery.jobs.list", "bigquery.jobs.update",
+                        "bigquery.tables.getIamPolicy", "bigquery.tables.setIamPolicy")),
+                "roles/editor", union(READ_SESSIONS, Set.of("bigquery.datasets.create", "bigquery.datasets.get",
+                        "bigquery.jobs.create", "bigquery.jobs.delete", "bigquery.jobs.get", "bigquery.jobs.list",
+                        "bigquery.tables.getIamPolicy")),
+                "roles/viewer", union(READ_SESSIONS, Set.of("bigquery.datasets.get", "bigquery.jobs.create",
+                        "bigquery.jobs.get", "bigquery.jobs.list", "bigquery.tables.getIamPolicy")));
     }
 
     /** The entries BigQuery gives a dataset created without any. */
