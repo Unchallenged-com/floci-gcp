@@ -763,6 +763,14 @@ directly references and that individually authorizes the view"
 ([authorized views](https://docs.cloud.google.com/bigquery/docs/authorized-views)). A `dataset` entry for the
 view's dataset needs nothing more, and neither does a change that keeps the query.
 
+Creating a view or changing its query (`tables.insert`, `tables.patch`, `tables.update`, `CREATE [OR REPLACE]
+VIEW`) reads the new query as the caller, as a query of the view would read it: "To update a view's SQL query, you
+must also have read permissions on all resources that the SQL query references"
+([update a view](https://docs.cloud.google.com/bigquery/docs/updating-views)), and "You must also have permissions
+to query any tables that are referenced by the view's SQL query"
+([create views](https://docs.cloud.google.com/bigquery/docs/views)). A refused read answers the query's denial
+above. Only the DuckDB engine reads a view's query.
+
 Jobs record who ran them in `user_email`. A table inherits its dataset's policy, then its project's. A
 dataset's policy is its `access` entries: `READER`, `WRITER` and `OWNER` are `roles/bigquery.dataViewer`,
 `dataEditor` and `dataOwner`, as

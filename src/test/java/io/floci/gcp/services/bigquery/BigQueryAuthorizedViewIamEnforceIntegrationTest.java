@@ -114,22 +114,23 @@ class BigQueryAuthorizedViewIamEnforceIntegrationTest {
                 + "dataset " + project + ":src (or it may not exist).";
 
         // The editor may update the view's table, but not src, which authorizes it.
-        patchView(editor, base, "names", Map.of("view", Map.of("query", wider, "useLegacySql", false)))
+        patchView(editor, base, "shared", "names", Map.of("view", Map.of("query", wider, "useLegacySql", false)))
                 .then().statusCode(403).body("error.message", equalTo(denied));
-        putView(editor, base, "names", wider).then().statusCode(403).body("error.message", equalTo(denied));
+        putView(editor, base, "shared", "names", wider).then().statusCode(403)
+                .body("error.message", equalTo(denied));
         query(editor, base, "CREATE OR REPLACE VIEW shared.names AS " + wider).then().statusCode(403)
                 .body("error.message", equalTo(denied));
         query(analyst, base, "SELECT * FROM shared.names").then().statusCode(200)
                 .body("schema.fields.size()", equalTo(1));
 
         // Options other than the query, and the same query, need nothing on src.
-        patchView(editor, base, "names", Map.of("description", "names only")).then().statusCode(200);
-        putView(editor, base, "names", "SELECT name FROM src.orders").then().statusCode(200);
+        patchView(editor, base, "shared", "names", Map.of("description", "names only")).then().statusCode(200);
+        putView(editor, base, "shared", "names", "SELECT name FROM src.orders").then().statusCode(200);
         // A query that no longer reads src needs nothing on it.
-        putView(editor, base, "names", "SELECT 'x' AS name").then().statusCode(200);
+        putView(editor, base, "shared", "names", "SELECT 'x' AS name").then().statusCode(200);
 
         // The source dataset's owner may, and the view keeps its authorization.
-        patchView(owner, base, "names", Map.of("view", Map.of("query", wider, "useLegacySql", false)))
+        patchView(owner, base, "shared", "names", Map.of("view", Map.of("query", wider, "useLegacySql", false)))
                 .then().statusCode(200);
         query(analyst, base, "SELECT secret FROM shared.names").then().statusCode(200)
                 .body("rows[0].f[0].v", equalTo("s3cr3t"));
@@ -146,22 +147,77 @@ class BigQueryAuthorizedViewIamEnforceIntegrationTest {
         authorize(base, Map.of("dataset", Map.of("dataset", Map.of("projectId", project, "datasetId", "shared"),
                 "targetTypes", List.of("VIEWS"))));
 
-        patchView(editor, base, "names", Map.of("view", Map.of("query", "SELECT name, secret FROM src.orders",
-                "useLegacySql", false))).then().statusCode(200);
+        patchView(editor, base, "shared", "names", Map.of("view", Map.of("query",
+                "SELECT name, secret FROM src.orders", "useLegacySql", false))).then().statusCode(200);
         query(editor, base, "CREATE OR REPLACE VIEW shared.secrets AS SELECT secret FROM src.orders")
                 .then().statusCode(200);
     }
 
-    private Response patchView(String caller, String base, String view, Map<String, Object> body) {
-        return given().header("Authorization", bearer(caller)).contentType("application/json").body(body)
-                .patch(base + "/datasets/shared/tables/" + view);
+    @Test
+    void definingAViewsQueryNeedsToReadWhatTheQueryReads() {
+        String project = project();
+        String base = "/bigquery/v2/projects/" + project;
+        String analyst = "analyst@" + project + ".iam.gserviceaccount.com";
+        String author = "author@" + project + ".iam.gserviceaccount.com";
+        seed(base, analyst);
+        bindProject(project, Map.of("roles/bigquery.jobUser", author));
+        given().contentType("application/json").body(Map.of("datasetReference", Map.of("datasetId", "mine"),
+                        "access", List.of(Map.of("role", "WRITER", "userByEmail", author))))
+                .post(base + "/datasets").then().statusCode(200);
+        given().contentType("application/json").body(Map.of("tableReference", Map.of("tableId", "mirror"),
+                        "view", Map.of("query", "SELECT 'x' AS name", "useLegacySql", false)))
+                .post(base + "/datasets/mine/tables").then().statusCode(200);
+        String reads = "SELECT name FROM src.orders";
+        String denied = queryDenied(project + ":src.orders");
+
+        // The author may create and update views in mine, but cannot read src.orders.
+        createView(author, base, "mine", "copy", reads).then().statusCode(403)
+                .body("error.message", equalTo(denied));
+        query(author, base, "CREATE VIEW mine.copy AS " + reads).then().statusCode(403)
+                .body("error.message", equalTo(denied));
+        patchView(author, base, "mine", "mirror", Map.of("view", Map.of("query", reads, "useLegacySql", false)))
+                .then().statusCode(403).body("error.message", equalTo(denied));
+        putView(author, base, "mine", "mirror", reads).then().statusCode(403)
+                .body("error.message", equalTo(denied));
+        query(author, base, "CREATE OR REPLACE VIEW mine.mirror AS " + reads).then().statusCode(403)
+                .body("error.message", equalTo(denied));
+        given().get(base + "/datasets/mine/tables/mirror").then().statusCode(200)
+                .body("view.query", equalTo("SELECT 'x' AS name"));
+        given().get(base + "/datasets/mine/tables/copy").then().statusCode(404);
+
+        // A view the author reads, which src authorizes, reads src for the author's view too.
+        given().contentType("application/json").body(Map.of("access", List.of(
+                        Map.of("role", "READER", "userByEmail", analyst),
+                        Map.of("role", "READER", "userByEmail", author))))
+                .patch(base + "/datasets/shared").then().statusCode(200);
+        authorize(base, Map.of("view", Map.of("projectId", project, "datasetId", "shared", "tableId", "names")));
+        String throughView = "SELECT name FROM shared.names";
+        createView(author, base, "mine", "copy", throughView).then().statusCode(200);
+        patchView(author, base, "mine", "mirror", Map.of("view", Map.of("query", throughView,
+                "useLegacySql", false))).then().statusCode(200);
+        query(author, base, "CREATE OR REPLACE VIEW mine.copy AS " + throughView).then().statusCode(200);
+        // A view the author cannot read stays closed to the author's view.
+        createView(author, base, "mine", "other", "SELECT name FROM shared.secrets").then().statusCode(403)
+                .body("error.message", equalTo(denied));
     }
 
-    private Response putView(String caller, String base, String view, String sql) {
+    private Response createView(String caller, String base, String dataset, String view, String sql) {
         return given().header("Authorization", bearer(caller)).contentType("application/json")
                 .body(Map.of("tableReference", Map.of("tableId", view),
                         "view", Map.of("query", sql, "useLegacySql", false)))
-                .put(base + "/datasets/shared/tables/" + view);
+                .post(base + "/datasets/" + dataset + "/tables");
+    }
+
+    private Response patchView(String caller, String base, String dataset, String view, Map<String, Object> body) {
+        return given().header("Authorization", bearer(caller)).contentType("application/json").body(body)
+                .patch(base + "/datasets/" + dataset + "/tables/" + view);
+    }
+
+    private Response putView(String caller, String base, String dataset, String view, String sql) {
+        return given().header("Authorization", bearer(caller)).contentType("application/json")
+                .body(Map.of("tableReference", Map.of("tableId", view),
+                        "view", Map.of("query", sql, "useLegacySql", false)))
+                .put(base + "/datasets/" + dataset + "/tables/" + view);
     }
 
     private static String queryDenied(String table) {
