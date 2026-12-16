@@ -747,7 +747,7 @@ A job is checked on what it does, while it runs:
   ([authorized datasets](https://docs.cloud.google.com/bigquery/docs/authorized-datasets)). An authorization
   covers what the view's own query reads; a view it reads is authorized, or not, on what that one reads. A table
   read both directly and through an authorized view still needs the caller's own access. Views are expanded
-  only by the DuckDB engine. A dry run reads no rows and is not checked for them.
+  only by the DuckDB engine. A dry run reads no rows but needs the same access as the query it validates.
 - A DML statement (`INSERT`, `UPDATE`, `DELETE`, `MERGE`, `TRUNCATE`) needs `bigquery.tables.updateData` on
   its target; `CREATE TABLE` and `CREATE VIEW` need `bigquery.tables.create` on the dataset, `ALTER`
   `bigquery.tables.update` and `DROP` `bigquery.tables.delete` on the table; `CREATE SCHEMA` needs
