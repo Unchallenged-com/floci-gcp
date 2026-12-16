@@ -425,8 +425,7 @@ public class BigQueryService {
             body.setType(body.isMaterializedView() ? "MATERIALIZED_VIEW" : "VIEW");
             if (!(engine instanceof InMemorySqlEngine)) {
                 // BigQuery validates the view query and derives the view's schema from it.
-                body.setSchema(engine.execute(new BigQuerySqlEngine.Request(projectId, body.viewQuery(), datasetId,
-                        List.of(), null, true), tables(projectId)).schema());
+                body.setSchema(dryRunViewQuery(caller(), projectId, datasetId, body.viewQuery()));
             }
         }
         body.setTableReference(new TableReference(projectId, datasetId, tableId));
@@ -492,7 +491,7 @@ public class BigQueryService {
         BigQueryMetadata.patch(candidate, patch.getExtra(), BigQueryMetadata.TABLE_FIELDS);
         validateUnchangedPartitioning(existing.getExtra(), candidate);
         BigQueryMetadata.validateTable(candidate, schemaFields(schema));
-        requireViewQueryChange(caller(), projectId, datasetId, tableId, existing.viewQuery(), viewQuery(candidate));
+        requireViewQueryRead(caller(), projectId, datasetId, tableId, existing.viewQuery(), viewQuery(candidate));
         if (patch.getFriendlyName() != null) {
             existing.setFriendlyName(patch.getFriendlyName());
         }
@@ -520,7 +519,7 @@ public class BigQueryService {
         BigQueryMetadata.replace(candidate, update.getExtra(), BigQueryMetadata.TABLE_FIELDS);
         validateUnchangedPartitioning(existing.getExtra(), candidate);
         BigQueryMetadata.validateTable(candidate, schemaFields(schema));
-        requireViewQueryChange(caller(), projectId, datasetId, tableId, existing.viewQuery(), viewQuery(candidate));
+        requireViewQueryRead(caller(), projectId, datasetId, tableId, existing.viewQuery(), viewQuery(candidate));
         existing.setFriendlyName(update.getFriendlyName());
         existing.setDescription(update.getDescription());
         existing.setSchema(schema);
@@ -551,6 +550,33 @@ public class BigQueryService {
         }
         access.requireViewQueryChange(caller, projectId, datasetId, tableId, SqlDialectTranslator.translate(query,
                 projectId, datasetId, SqlDialectTranslator.QueryParameters.none()).tables());
+    }
+
+    /**
+     * tables.patch and tables.update change a view's query as {@code CREATE OR REPLACE VIEW} does: with what
+     * {@link #requireViewQueryChange} checks, then the new query read as the caller, as {@link #dryRunViewQuery}
+     * reads it. Only an evaluated caller's change is read, so a change no policy checks stays as it was.
+     */
+    private void requireViewQueryRead(BigQueryAccess.Caller caller, String projectId, String datasetId,
+                                      String tableId, String previousQuery, String query) {
+        requireViewQueryChange(caller, projectId, datasetId, tableId, previousQuery, query);
+        if (access != null && caller.evaluated() && query != null && !query.equals(previousQuery)
+                && !(engine instanceof InMemorySqlEngine)) {
+            dryRunViewQuery(caller, projectId, datasetId, query);
+        }
+    }
+
+    /**
+     * The schema of a view's query, from a dry run in which the caller reads what the query reads, as a query
+     * of the view would: "To update a view's SQL query, you must also have read permissions on all resources
+     * that the SQL query references" (https://docs.cloud.google.com/bigquery/docs/updating-views), and to
+     * create one, "You must also have permissions to query any tables that are referenced by the view's SQL
+     * query" (https://docs.cloud.google.com/bigquery/docs/views).
+     */
+    private TableSchema dryRunViewQuery(BigQueryAccess.Caller caller, String projectId, String datasetId,
+                                        String query) {
+        return engine.execute(new BigQuerySqlEngine.Request(projectId, query, datasetId, List.of(), null, true),
+                tables(projectId, null, caller, null)).schema();
     }
 
     public void deleteTable(String projectId, String datasetId, String tableId) {
@@ -6571,6 +6597,15 @@ public class BigQueryService {
      */
     private BigQuerySqlEngine.Tables tables(String projectId, JobLocation jobLocation,
                                             Map<String, Optional<Table>> pinned) {
+        return tables(projectId, jobLocation, jobLocation != null ? jobLocation.caller : null, pinned);
+    }
+
+    /**
+     * {@code caller}, when not null, needs to read every table and view the engine reads; {@code jobLocation},
+     * when not null, admits the dataset of each.
+     */
+    private BigQuerySqlEngine.Tables tables(String projectId, JobLocation jobLocation, BigQueryAccess.Caller caller,
+                                            Map<String, Optional<Table>> pinned) {
         return new BigQuerySqlEngine.Tables() {
             @Override
             public Table table(String datasetId, String tableId) {
@@ -6592,8 +6627,8 @@ public class BigQueryService {
 
             @Override
             public void requireRead(String datasetId, String tableId, SqlDialectTranslator.TableRef view) {
-                if (jobLocation != null && access != null) {
-                    access.requireQueryRead(jobLocation.caller, projectId, datasetId, tableId, view);
+                if (caller != null && access != null) {
+                    access.requireQueryRead(caller, projectId, datasetId, tableId, view);
                 }
             }
 
