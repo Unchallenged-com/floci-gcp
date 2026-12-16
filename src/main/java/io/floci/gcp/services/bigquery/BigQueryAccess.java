@@ -13,6 +13,8 @@ import jakarta.inject.Inject;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.Function;
 
 /**
@@ -91,6 +93,32 @@ public class BigQueryAccess {
             throw GcpException.permissionDenied("Access Denied: Table " + name
                     + ": User does not have permission to query table " + name + ", or perhaps it does not exist.")
                     .withReason("accessDenied");
+        }
+    }
+
+    /**
+     * Changing a view's query needs {@code bigquery.datasets.update} on each dataset the new query reads directly
+     * that authorizes the view by name: "To update an authorized view's SQL query: the bigquery.datasets.update
+     * permission on each dataset that the query directly references and that individually authorizes the view"
+     * (https://docs.cloud.google.com/bigquery/docs/authorized-views). A {@code dataset} entry for the view's
+     * dataset asks nothing more: "Updating a view in an authorized dataset requires the same permissions as
+     * updating a standard view" (https://docs.cloud.google.com/bigquery/docs/updating-views).
+     */
+    public void requireViewQueryChange(Caller caller, String project, String viewDataset, String viewTable,
+            Set<SqlDialectTranslator.TableRef> references) {
+        if (!caller.evaluated()) {
+            return;
+        }
+        Set<String> datasets = new TreeSet<>();
+        for (SqlDialectTranslator.TableRef reference : references) {
+            if (reference.datasetId() != null) {
+                datasets.add(reference.datasetId());
+            }
+        }
+        for (String dataset : datasets) {
+            if (adapter.authorizesViewIndividually(project, dataset, viewDataset, viewTable)) {
+                require(caller, "bigquery.datasets.update", "projects/" + project + "/datasets/" + dataset);
+            }
         }
     }
 
