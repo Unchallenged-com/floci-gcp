@@ -747,10 +747,7 @@ A job is checked on what it does, while it runs:
   ([authorized datasets](https://docs.cloud.google.com/bigquery/docs/authorized-datasets)). An authorization
   covers what the view's own query reads; a view it reads is authorized, or not, on what that one reads. A table
   read both directly and through an authorized view still needs the caller's own access. Views are expanded
-  only by the DuckDB engine. Changing the query of an authorized view does not check
-  `bigquery.datasets.update` on the datasets that authorize it, which BigQuery requires
-  ([authorized views](https://docs.cloud.google.com/bigquery/docs/authorized-views)). A dry run reads no rows
-  and is not checked for them.
+  only by the DuckDB engine. A dry run reads no rows and is not checked for them.
 - A DML statement (`INSERT`, `UPDATE`, `DELETE`, `MERGE`, `TRUNCATE`) needs `bigquery.tables.updateData` on
   its target; `CREATE TABLE` and `CREATE VIEW` need `bigquery.tables.create` on the dataset, `ALTER`
   `bigquery.tables.update` and `DROP` `bigquery.tables.delete` on the table; `CREATE SCHEMA` needs
@@ -758,6 +755,13 @@ A job is checked on what it does, while it runs:
 - A load job, a copy job and a query with a `destinationTable` need `bigquery.tables.create` on the
   destination dataset and `bigquery.tables.updateData` on the destination table; a copy also needs
   `bigquery.tables.get` and `bigquery.tables.getData` on each source.
+
+Changing a view's query (`tables.patch`, `tables.update`, `CREATE OR REPLACE VIEW`) also needs
+`bigquery.datasets.update` on each dataset the new query reads directly whose `view` entry names the view: "To
+update an authorized view's SQL query: the bigquery.datasets.update permission on each dataset that the query
+directly references and that individually authorizes the view"
+([authorized views](https://docs.cloud.google.com/bigquery/docs/authorized-views)). A `dataset` entry for the
+view's dataset needs nothing more, and neither does a change that keeps the query.
 
 Jobs record who ran them in `user_email`. A table inherits its dataset's policy, then its project's. A
 dataset's policy is its `access` entries: `READER`, `WRITER` and `OWNER` are `roles/bigquery.dataViewer`,

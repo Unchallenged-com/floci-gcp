@@ -98,6 +98,72 @@ class BigQueryAuthorizedViewIamEnforceIntegrationTest {
         query(analyst, base, "SELECT name FROM src.orders").then().statusCode(403);
     }
 
+    @Test
+    void changingAnAuthorizedViewsQueryNeedsDatasetsUpdateOnTheSourceDatasetsThatAuthorizeIt() {
+        String project = project();
+        String base = "/bigquery/v2/projects/" + project;
+        String analyst = "analyst@" + project + ".iam.gserviceaccount.com";
+        String editor = "editor@" + project + ".iam.gserviceaccount.com";
+        String owner = "owner@" + project + ".iam.gserviceaccount.com";
+        seed(base, analyst);
+        bindProject(project, Map.of("roles/bigquery.jobUser", analyst + "," + editor + "," + owner,
+                "roles/bigquery.dataEditor", editor, "roles/bigquery.dataOwner", owner));
+        authorize(base, Map.of("view", Map.of("projectId", project, "datasetId", "shared", "tableId", "names")));
+        String wider = "SELECT name, secret FROM src.orders";
+        String denied = "Access Denied: Dataset " + project + ":src: Permission bigquery.datasets.update denied on "
+                + "dataset " + project + ":src (or it may not exist).";
+
+        // The editor may update the view's table, but not src, which authorizes it.
+        patchView(editor, base, "names", Map.of("view", Map.of("query", wider, "useLegacySql", false)))
+                .then().statusCode(403).body("error.message", equalTo(denied));
+        putView(editor, base, "names", wider).then().statusCode(403).body("error.message", equalTo(denied));
+        query(editor, base, "CREATE OR REPLACE VIEW shared.names AS " + wider).then().statusCode(403)
+                .body("error.message", equalTo(denied));
+        query(analyst, base, "SELECT * FROM shared.names").then().statusCode(200)
+                .body("schema.fields.size()", equalTo(1));
+
+        // Options other than the query, and the same query, need nothing on src.
+        patchView(editor, base, "names", Map.of("description", "names only")).then().statusCode(200);
+        putView(editor, base, "names", "SELECT name FROM src.orders").then().statusCode(200);
+        // A query that no longer reads src needs nothing on it.
+        putView(editor, base, "names", "SELECT 'x' AS name").then().statusCode(200);
+
+        // The source dataset's owner may, and the view keeps its authorization.
+        patchView(owner, base, "names", Map.of("view", Map.of("query", wider, "useLegacySql", false)))
+                .then().statusCode(200);
+        query(analyst, base, "SELECT secret FROM shared.names").then().statusCode(200)
+                .body("rows[0].f[0].v", equalTo("s3cr3t"));
+    }
+
+    @Test
+    void changingAViewOfAnAuthorizedDatasetNeedsWhatAStandardViewNeeds() {
+        String project = project();
+        String base = "/bigquery/v2/projects/" + project;
+        String analyst = "analyst@" + project + ".iam.gserviceaccount.com";
+        String editor = "editor@" + project + ".iam.gserviceaccount.com";
+        seed(base, analyst);
+        bindProject(project, Map.of("roles/bigquery.jobUser", editor, "roles/bigquery.dataEditor", editor));
+        authorize(base, Map.of("dataset", Map.of("dataset", Map.of("projectId", project, "datasetId", "shared"),
+                "targetTypes", List.of("VIEWS"))));
+
+        patchView(editor, base, "names", Map.of("view", Map.of("query", "SELECT name, secret FROM src.orders",
+                "useLegacySql", false))).then().statusCode(200);
+        query(editor, base, "CREATE OR REPLACE VIEW shared.secrets AS SELECT secret FROM src.orders")
+                .then().statusCode(200);
+    }
+
+    private Response patchView(String caller, String base, String view, Map<String, Object> body) {
+        return given().header("Authorization", bearer(caller)).contentType("application/json").body(body)
+                .patch(base + "/datasets/shared/tables/" + view);
+    }
+
+    private Response putView(String caller, String base, String view, String sql) {
+        return given().header("Authorization", bearer(caller)).contentType("application/json")
+                .body(Map.of("tableReference", Map.of("tableId", view),
+                        "view", Map.of("query", sql, "useLegacySql", false)))
+                .put(base + "/datasets/shared/tables/" + view);
+    }
+
     private static String queryDenied(String table) {
         return "Access Denied: Table " + table + ": User does not have permission to query table " + table
                 + ", or perhaps it does not exist.";
@@ -144,10 +210,12 @@ class BigQueryAuthorizedViewIamEnforceIntegrationTest {
     }
 
     private Response query(String caller, String base, String sql) {
-        String token = "Bearer " + tokens.mintImpersonatedToken(caller, Instant.now().plusSeconds(300))
-                .getTokenValue();
-        return given().header("Authorization", token).contentType("application/json")
+        return given().header("Authorization", bearer(caller)).contentType("application/json")
                 .body(Map.of("query", sql, "useLegacySql", false)).post(base + "/queries");
+    }
+
+    private String bearer(String caller) {
+        return "Bearer " + tokens.mintImpersonatedToken(caller, Instant.now().plusSeconds(300)).getTokenValue();
     }
 
     private static String project() {

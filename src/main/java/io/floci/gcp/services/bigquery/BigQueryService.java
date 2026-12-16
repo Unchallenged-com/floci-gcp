@@ -492,6 +492,7 @@ public class BigQueryService {
         BigQueryMetadata.patch(candidate, patch.getExtra(), BigQueryMetadata.TABLE_FIELDS);
         validateUnchangedPartitioning(existing.getExtra(), candidate);
         BigQueryMetadata.validateTable(candidate, schemaFields(schema));
+        requireViewQueryChange(caller(), projectId, datasetId, tableId, existing.viewQuery(), viewQuery(candidate));
         if (patch.getFriendlyName() != null) {
             existing.setFriendlyName(patch.getFriendlyName());
         }
@@ -519,6 +520,7 @@ public class BigQueryService {
         BigQueryMetadata.replace(candidate, update.getExtra(), BigQueryMetadata.TABLE_FIELDS);
         validateUnchangedPartitioning(existing.getExtra(), candidate);
         BigQueryMetadata.validateTable(candidate, schemaFields(schema));
+        requireViewQueryChange(caller(), projectId, datasetId, tableId, existing.viewQuery(), viewQuery(candidate));
         existing.setFriendlyName(update.getFriendlyName());
         existing.setDescription(update.getDescription());
         existing.setSchema(schema);
@@ -528,6 +530,27 @@ public class BigQueryService {
         existing.setEtag(etag());
         tableStore.put(tableKey(datasetId, tableId), existing);
         return existing;
+    }
+
+    /** The view query of a table's writable properties, or null for a table that is not a view. */
+    private static String viewQuery(Map<String, Object> extra) {
+        Table table = new Table();
+        table.getExtra().putAll(extra);
+        return table.viewQuery();
+    }
+
+    /**
+     * A change of a view's query needs what {@link BigQueryAccess#requireViewQueryChange} checks on the datasets
+     * the new query reads, resolved as a query of the view is when it runs; keeping the query needs nothing.
+     */
+    private void requireViewQueryChange(BigQueryAccess.Caller caller, String projectId, String datasetId,
+                                        String tableId, String previousQuery, String query) {
+        if (access == null || !caller.evaluated() || previousQuery == null || query == null
+                || query.equals(previousQuery)) {
+            return;
+        }
+        access.requireViewQueryChange(caller, projectId, datasetId, tableId, SqlDialectTranslator.translate(query,
+                projectId, datasetId, SqlDialectTranslator.QueryParameters.none()).tables());
     }
 
     public void deleteTable(String projectId, String datasetId, String tableId) {
@@ -5621,6 +5644,10 @@ public class BigQueryService {
         if (exists && !statement.orReplace()) {
             throw GcpException.alreadyExists("Already Exists: Table " + qualified(projectId, target))
                     .withReason("duplicate");
+        }
+        if (exists && statement.kind() == SqlDialectTranslator.StatementKind.CREATE_VIEW) {
+            requireViewQueryChange(jobLocation.caller, projectId, target.datasetId(), target.tableId(),
+                    existingTable.get().viewQuery(), statement.querySql());
         }
 
         Table table = new Table();

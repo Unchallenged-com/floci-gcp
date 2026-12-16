@@ -210,6 +210,16 @@ public class BigQueryIamAuthorizationAdapter implements IamAuthorizationAdapter 
      * (https://docs.cloud.google.com/bigquery/docs/reference/rest/v2/datasets).
      */
     boolean authorizesView(String project, String dataset, String viewDataset, String viewTable) {
+        return authorizesView(project, dataset, viewDataset, viewTable, true);
+    }
+
+    /** Whether a dataset's access entries name the view itself, leaving out a {@code dataset} entry for its dataset. */
+    boolean authorizesViewIndividually(String project, String dataset, String viewDataset, String viewTable) {
+        return authorizesView(project, dataset, viewDataset, viewTable, false);
+    }
+
+    private boolean authorizesView(String project, String dataset, String viewDataset, String viewTable,
+            boolean byDataset) {
         if (bigquery == null) {
             return false;
         }
@@ -218,6 +228,9 @@ public class BigQueryIamAuthorizationAdapter implements IamAuthorizationAdapter 
             if (view != null && project.equals(view.getProjectId()) && viewDataset.equals(view.getDatasetId())
                     && viewTable.equals(view.getTableId())) {
                 return true;
+            }
+            if (!byDataset) {
+                continue;
             }
             DatasetAccessEntryTarget target = entry.getDataset();
             DatasetReference authorized = target != null ? target.getDataset() : null;
