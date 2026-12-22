@@ -544,6 +544,8 @@ Deviations from real Logging, which flushes in-memory counters once a minute:
   metric (create) or project (list), with `roles/logging.admin` and `roles/logging.configWriter`
   granting all five and `roles/logging.viewer` and `roles/logging.privateLogViewer` get and list,
   as the [Logging roles reference](https://docs.cloud.google.com/iam/docs/roles-permissions/logging) lists.
+  Among the basic roles, owner and editor grant all five and viewer get and list: Editor has "the permissions
+  to [...] create log-based metrics" ([access control](https://docs.cloud.google.com/logging/docs/access-control)).
 
 Semantics follow the [log-based metrics overview](https://docs.cloud.google.com/logging/docs/logs-based-metrics),
 [labels](https://docs.cloud.google.com/logging/docs/logs-based-metrics/labels) and

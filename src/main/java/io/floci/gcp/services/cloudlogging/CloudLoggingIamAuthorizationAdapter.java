@@ -39,6 +39,12 @@ public class CloudLoggingIamAuthorizationAdapter implements IamAuthorizationAdap
     private static final String CONTAINER = "(projects|organizations|folders|billingAccounts)/[^/]+";
     private static final Set<String> VIEWER = Set.of("logging.sinks.get", "logging.sinks.list",
             "logging.logMetrics.get", "logging.logMetrics.list", "logging.logEntries.list");
+    // Editor: "all permissions granted by the Logs Viewer (roles/logging.viewer) role, and the permissions to [...]
+    // create log-based metrics" (https://docs.cloud.google.com/logging/docs/access-control); the roles reference lists
+    // it under logging.logMetrics.create, update and delete.
+    private static final Set<String> EDITOR = Set.of("logging.sinks.get", "logging.sinks.list",
+            "logging.logMetrics.create", "logging.logMetrics.get", "logging.logMetrics.list",
+            "logging.logMetrics.update", "logging.logMetrics.delete", "logging.logEntries.list");
     private static final Set<String> PRIVATE_VIEWER = Set.of("logging.sinks.get", "logging.sinks.list",
             "logging.logMetrics.get", "logging.logMetrics.list", "logging.logEntries.list",
             "logging.privateLogEntries.list", "logging.views.access");
@@ -227,7 +233,7 @@ public class CloudLoggingIamAuthorizationAdapter implements IamAuthorizationAdap
 
     @Override
     public Map<String, Set<String>> basicRoles() {
-        return Map.of("roles/owner", ADMIN, "roles/editor", VIEWER, "roles/viewer", VIEWER);
+        return Map.of("roles/owner", ADMIN, "roles/editor", EDITOR, "roles/viewer", VIEWER);
     }
 
     /**
