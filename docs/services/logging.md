@@ -373,7 +373,8 @@ An evaluated caller's organization policy read or write through the mixin retain
 Folder and billing-account sink CRUD remain available when enforcement is disabled, but
 emulator-issued service-account requests for those parents fail closed in enforce mode because
 their IAM policy ancestry is not modeled. Other `ConfigServiceV2` methods, and the entry methods other
-than `ListLogEntries` ([Entry listing IAM](#entry-listing-iam)), are not IAM-enforced. Local tests do not establish equivalence with real
+than `WriteLogEntries`, `ListLogEntries`, `ListLogs` and `DeleteLog` ([Entry listing IAM](#entry-listing-iam),
+[Protecting audit logs](#protecting-audit-logs)), are not IAM-enforced. Local tests do not establish equivalence with real
 GCP IAM Conditions or Organization Policy enforcement.
 
 ### Entry listing IAM
