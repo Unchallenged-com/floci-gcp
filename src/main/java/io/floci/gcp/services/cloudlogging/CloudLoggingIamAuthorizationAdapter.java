@@ -102,7 +102,8 @@ public class CloudLoggingIamAuthorizationAdapter implements IamAuthorizationAdap
     }
 
     /**
-     * Sink creation, update and deletion in a project (Admin Activity), and GetSink (Data Access, ADMIN_READ), as real entries record them: a {@code logging_sink}
+     * Sink creation, update and deletion (Admin Activity), and GetSink (Data Access, ADMIN_READ), under a project, folder,
+     * organization or billing account, as real entries record them: a {@code logging_sink}
      * resource with an empty {@code destination} label, and the RPC request.
      */
     @Override

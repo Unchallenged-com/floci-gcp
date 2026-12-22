@@ -619,7 +619,7 @@ cannot be enabled for `iamcredentials.googleapis.com` on its own. They are off b
 | IAM Credentials (`iamcredentials.googleapis.com`) | `GenerateAccessToken` (`DATA_READ`); `SignJwt` (`DATA_READ` or `ADMIN_READ`) | see method | `service_account` |
 | IAM | `google.iam.admin.v1.` `GetServiceAccount`, `GetServiceAccountKey`, `ListServiceAccountKeys`, `GetIAMPolicy` | `ADMIN_READ` | `service_account` |
 | Resource Manager | `GetIamPolicy` on a project | `ADMIN_READ` | `project` |
-| Cloud Logging | `google.logging.v2.ConfigServiceV2.GetSink` | `ADMIN_READ` | `logging_sink` |
+| Cloud Logging | `google.logging.v2.ConfigServiceV2.GetSink`; a folder, organization or billing-account sink's entry goes to its parent's log, enabled by that parent's `auditConfigs` | `ADMIN_READ` | `logging_sink` |
 | Cloud Storage (`storage.googleapis.com`) | `storage.objects.get`, `storage.objects.list` (`DATA_READ`); `storage.objects.create`, `storage.objects.delete` (`DATA_WRITE`); `storage.buckets.get`, `storage.buckets.list`, `storage.getIamPermissions` (`ADMIN_READ`), recorded where Cloud Storage authorizes the call (verified on the JSON API) | see method | `gcs_bucket` (`bucket_name`, `location`, `project_id`) |
 | Cloud Logging | `google.logging.v2.LoggingServiceV2.ListLogEntries`, once per project in `resourceNames` | `DATA_READ` | `audited_resource` (`method`, `project_id`, `service`) |
 | Secret Manager (`secretmanager.googleapis.com`) | `google.cloud.secretmanager.v1.SecretManagerService.` `AccessSecretVersion` (`DATA_READ`); `GetSecret`, `GetSecretVersion`, `ListSecrets`, `ListSecretVersions`, `GetIamPolicy` (`ADMIN_READ`) | see method | `audited_resource` (`method`, `project_id`, `service`) |
