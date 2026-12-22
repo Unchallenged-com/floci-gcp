@@ -95,6 +95,8 @@ class AuditLogSecretManagerIntegrationTest {
         assertEquals("labels", payload(entries.get(3)).getString("request.updateMask"));
         assertEquals(List.of(Map.of("action", "ADD", "role", "roles/secretmanager.secretAccessor",
                 "member", "user:attacker@example.com")), payload(entries.get(4)).getList("serviceData.policyDelta.bindingDeltas"));
+        assertEquals("type.googleapis.com/google.iam.v1.SetIamPolicyRequest",
+                payload(entries.get(4)).getString("request.'@type'"));
         assertEquals("api-key", payload(entries.get(6)).getString("request.secretId"));
         assertEquals(secret, payload(entries.get(7)).getString("request.name"));
     }
