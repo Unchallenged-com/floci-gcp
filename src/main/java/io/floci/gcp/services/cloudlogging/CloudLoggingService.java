@@ -42,6 +42,9 @@ public class CloudLoggingService {
     private static final String PRIVATE_LOG_ENTRIES_LIST = "logging.privateLogEntries.list";
     private static final List<String> LIST_PERMISSIONS = List.of("logging.logEntries.list",
             PRIVATE_LOG_ENTRIES_LIST, "logging.views.access");
+    private static final String LOG_ENTRIES_CREATE = "logging.logEntries.create";
+    private static final String LOGS_LIST = "logging.logs.list";
+    private static final String LOGS_DELETE = "logging.logs.delete";
     private static final String DATA_ACCESS_LOG_ID = "cloudaudit.googleapis.com/data_access";
     private static final Pattern CONTAINER =
             Pattern.compile("(?:projects|organizations|folders|billingAccounts)/[^/]+");
@@ -113,9 +116,27 @@ public class CloudLoggingService {
 
     // ── Write ────────────────────────────────────────────────────────────────
 
+    /**
+     * Writes a caller's entries. In enforce mode, entries.write needs logging.logEntries.create "on each project,
+     * organization, billing account, or folder that is receiving new log entries, whether the resource is specified
+     * in logName or in an individual log entry"
+     * (https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/entries/write), so every receiving resource
+     * is checked before any entry is stored.
+     */
     public void writeLogEntries(String defaultLogName, String defaultResourceType,
             Map<String, String> defaultResourceLabels, Map<String, String> defaultLabels,
             List<StoredLogEntry> entries, boolean dryRun) {
+        write(defaultLogName, defaultResourceType, defaultResourceLabels, defaultLabels, entries, dryRun, true);
+    }
+
+    /** Writes the audit recorder's entries, which Cloud Audit Logs writes whatever the caller may write. */
+    void writeAuditEntries(List<StoredLogEntry> entries) {
+        write(null, null, null, null, entries, false, false);
+    }
+
+    private void write(String defaultLogName, String defaultResourceType,
+            Map<String, String> defaultResourceLabels, Map<String, String> defaultLabels,
+            List<StoredLogEntry> entries, boolean dryRun, boolean byCaller) {
         if (entries.isEmpty()) {
             throw GcpException.invalidArgument("WriteLogEntries requires at least one entry");
         }
@@ -145,6 +166,10 @@ public class CloudLoggingService {
                 entry.setTimestamp(now);
             }
             entry.setSequence(sequence.incrementAndGet());
+        }
+        if (byCaller) {
+            entries.stream().map(entry -> container(entry.getLogName())).distinct()
+                    .forEach(container -> authorize(LOG_ENTRIES_CREATE, container));
         }
 
         if (dryRun) {
@@ -272,7 +297,31 @@ public class CloudLoggingService {
                 || privateParents.stream().anyMatch(parent -> entry.getLogName().startsWith(parent));
     }
 
+    /**
+     * Refuses an evaluated caller without {@code permission} on {@code container}, in enforce mode: logs.list needs
+     * logging.logs.list on its parent and logs.delete logging.logs.delete on its logName
+     * (https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/projects.logs/list and
+     * https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/projects.logs/delete), evaluated on the
+     * resource container's policy as entries.list is.
+     */
+    private void authorize(String permission, String container) {
+        if (authorization == null || !authorization.isResolvable() || !authorization.get().enabled()) {
+            return;
+        }
+        IamResource target = iamAdapter.entriesResource(canonical(container));
+        if (authorization.get().testCurrentPermissions(iamAdapter, target, List.of(permission)).isEmpty()) {
+            throw iamAdapter.permissionDenied(new IamPermissionCheck(permission, target));
+        }
+    }
+
+    /** The resource container of a log name such as {@code projects/p/logs/app}, or the name when it has none. */
+    private static String container(String logName) {
+        int marker = logName.indexOf("/logs/");
+        return marker < 0 ? logName : logName.substring(0, marker);
+    }
+
     public List<String> listLogs(String parent) {
+        authorize(LOGS_LIST, parent);
         String prefix = parent + "/logs/";
         return entryStore.scan(k -> true).stream()
                 .map(StoredLogEntry::getLogName)
@@ -283,6 +332,7 @@ public class CloudLoggingService {
     }
 
     public void deleteLog(String logName) {
+        authorize(LOGS_DELETE, container(logName));
         List<StoredLogEntry> entries = entryStore.scan(k -> true).stream()
                 .filter(e -> logName.equals(e.getLogName()))
                 .collect(Collectors.toList());

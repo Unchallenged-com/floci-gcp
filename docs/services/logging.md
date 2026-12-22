@@ -373,7 +373,8 @@ An evaluated caller's organization policy read or write through the mixin retain
 Folder and billing-account sink CRUD remain available when enforcement is disabled, but
 emulator-issued service-account requests for those parents fail closed in enforce mode because
 their IAM policy ancestry is not modeled. Other `ConfigServiceV2` methods, and the entry methods other
-than `ListLogEntries` ([Entry listing IAM](#entry-listing-iam)), are not IAM-enforced. Local tests do not establish equivalence with real
+than `WriteLogEntries`, `ListLogEntries`, `ListLogs` and `DeleteLog` ([Entry listing IAM](#entry-listing-iam),
+[Entry writing and log IAM](#entry-writing-and-log-iam)), are not IAM-enforced. Local tests do not establish equivalence with real
 GCP IAM Conditions or Organization Policy enforcement.
 
 ### Entry listing IAM
@@ -400,6 +401,31 @@ Roles, from the [Logging roles reference](https://docs.cloud.google.com/iam/docs
 `logging.views.access`. Among the basic roles, owner grants the three, editor and viewer
 `logging.logEntries.list` (Editor "doesn't let users [...] read Data Access audit logs that are in the
 `_Default` bucket").
+
+### Entry writing and log IAM
+
+With enforcement on, emulator-issued service-account credentials are checked, over REST and gRPC, as the Logging
+reference names each method's permission:
+
+| Method | Permission | Checked on |
+|---|---|---|
+| `WriteLogEntries` ([entries.write](https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/entries/write)) | `logging.logEntries.create` | Each resource container receiving entries, from the request's `logName` or an entry's own |
+| `ListLogs` ([logs.list](https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/projects.logs/list)) | `logging.logs.list` | `parent` |
+| `DeleteLog` ([logs.delete](https://docs.cloud.google.com/logging/docs/reference/v2/rest/v2/projects.logs/delete)) | `logging.logs.delete` | The container of `logName` |
+
+entries.write needs the permission "on each project, organization, billing account, or folder that is receiving
+new log entries, whether the resource is specified in `logName` or in an individual log entry": a write naming one
+container the caller may not write to is refused whole, with nothing stored. A refused call gets HTTP 403 or gRPC
+`PERMISSION_DENIED`, with the `IAM_PERMISSION_DENIED` detail naming the permission and container. The policy
+evaluated is the container's, as for `ListLogEntries`. The audit entries floci-gcp records for a call are written
+whatever the caller may write. Anonymous and external credentials keep the emulator's bypass.
+
+Roles, from the [Logging roles reference](https://docs.cloud.google.com/iam/docs/roles-permissions/logging):
+`roles/logging.logWriter` grants `logging.logEntries.create`; `roles/logging.viewer`,
+`roles/logging.privateLogViewer` and `roles/logging.configWriter` grant `logging.logs.list`;
+`roles/logging.admin` grants the three. Among the basic roles, owner and editor grant the three and viewer
+`logging.logs.list`: Editor has "the permissions to write log entries, delete logs, and create log-based metrics"
+([access control](https://docs.cloud.google.com/logging/docs/access-control)).
 
 The wire contracts follow the [ConfigServiceV2 proto](https://github.com/googleapis/googleapis/blob/master/google/logging/v2/logging_config.proto),
 the [Logging v2 REST sink methods](https://cloud.google.com/logging/docs/reference/v2/rest/v2/organizations.sinks),

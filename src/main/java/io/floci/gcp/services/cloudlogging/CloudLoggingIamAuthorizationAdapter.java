@@ -38,19 +38,25 @@ public class CloudLoggingIamAuthorizationAdapter implements IamAuthorizationAdap
     private static final String METRIC = "projects/[^/]+/metrics/[^\\s]+";
     private static final String CONTAINER = "(projects|organizations|folders|billingAccounts)/[^/]+";
     private static final Set<String> VIEWER = Set.of("logging.sinks.get", "logging.sinks.list",
-            "logging.logMetrics.get", "logging.logMetrics.list", "logging.logEntries.list");
+            "logging.logMetrics.get", "logging.logMetrics.list", "logging.logEntries.list", "logging.logs.list");
+    // Editor: "all permissions granted by the Logs Viewer (roles/logging.viewer) role, and the permissions to write
+    // log entries, delete logs [...]" (https://docs.cloud.google.com/logging/docs/access-control).
+    private static final Set<String> EDITOR = Set.of("logging.sinks.get", "logging.sinks.list",
+            "logging.logMetrics.get", "logging.logMetrics.list", "logging.logEntries.list", "logging.logs.list",
+            "logging.logEntries.create", "logging.logs.delete");
     private static final Set<String> PRIVATE_VIEWER = Set.of("logging.sinks.get", "logging.sinks.list",
-            "logging.logMetrics.get", "logging.logMetrics.list", "logging.logEntries.list",
+            "logging.logMetrics.get", "logging.logMetrics.list", "logging.logEntries.list", "logging.logs.list",
             "logging.privateLogEntries.list", "logging.views.access");
     private static final Set<String> CONFIG_WRITER = Set.of("logging.sinks.create", "logging.sinks.get",
             "logging.sinks.list", "logging.sinks.update", "logging.sinks.delete",
             "logging.logMetrics.create", "logging.logMetrics.get", "logging.logMetrics.list",
-            "logging.logMetrics.update", "logging.logMetrics.delete");
+            "logging.logMetrics.update", "logging.logMetrics.delete", "logging.logs.list");
     private static final Set<String> ADMIN = Set.of("logging.sinks.create", "logging.sinks.get",
             "logging.sinks.list", "logging.sinks.update", "logging.sinks.delete",
             "logging.logMetrics.create", "logging.logMetrics.get", "logging.logMetrics.list",
             "logging.logMetrics.update", "logging.logMetrics.delete", "logging.logEntries.list",
-            "logging.privateLogEntries.list", "logging.views.access");
+            "logging.privateLogEntries.list", "logging.views.access", "logging.logEntries.create",
+            "logging.logs.list", "logging.logs.delete");
     private static final Set<String> AUDITED = Set.of("CreateSink", "UpdateSink", "DeleteSink", "GetSink");
 
     @Override
@@ -208,7 +214,8 @@ public class CloudLoggingIamAuthorizationAdapter implements IamAuthorizationAdap
         // https://docs.cloud.google.com/iam/docs/roles-permissions/logging
         return Map.of("roles/logging.admin", ADMIN, "roles/logging.configWriter", CONFIG_WRITER,
                 "roles/logging.privateLogViewer", PRIVATE_VIEWER, "roles/logging.viewer", VIEWER,
-                "roles/logging.viewAccessor", Set.of("logging.views.access"));
+                "roles/logging.viewAccessor", Set.of("logging.views.access"),
+                "roles/logging.logWriter", Set.of("logging.logEntries.create"));
     }
 
     @Override
@@ -227,7 +234,7 @@ public class CloudLoggingIamAuthorizationAdapter implements IamAuthorizationAdap
 
     @Override
     public Map<String, Set<String>> basicRoles() {
-        return Map.of("roles/owner", ADMIN, "roles/editor", VIEWER, "roles/viewer", VIEWER);
+        return Map.of("roles/owner", ADMIN, "roles/editor", EDITOR, "roles/viewer", VIEWER);
     }
 
     /**
