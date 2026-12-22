@@ -114,6 +114,7 @@ public class CloudLoggingService {
                 .protocol(ServiceProtocol.GRPC)
                 .resourceClasses(CloudLoggingController.class, CloudLoggingConfigController.class,
                         CloudLoggingConfigHttpController.class, CloudLoggingBucketHttpController.class,
+                        CloudLoggingParentBucketHttpController.class,
                         CloudLoggingMetricsController.class,
                         CloudLoggingMetricsHttpController.class)
                 .api("logging.googleapis.com", "Cloud Logging API", CloudLoggingHttpController.class)
@@ -183,7 +184,7 @@ public class CloudLoggingService {
         Map<String, Map<String, Predicate<StoredLogEntry>>> routes = new HashMap<>();
         Map<String, CloudLoggingBucketService.Retention> retentions = new HashMap<>();
         for (StoredLogEntry entry : entries) {
-            String project = owningProject(entry.getLogName());
+            String project = owningContainer(entry.getLogName());
             if (project == null || sinkService == null || bucketService == null) {
                 entryStore.put(key(entry), entry);
                 continue;
@@ -377,7 +378,7 @@ public class CloudLoggingService {
         if (entry.getBuckets() == null || bucketService == null) {
             return true;
         }
-        String project = owningProject(entry.getLogName());
+        String project = owningContainer(entry.getLogName());
         Instant received = Instant.parse(entry.getReceiveTimestamp());
         return entry.getBuckets().stream().anyMatch(bucketId ->
                 retention(retentions, project, bucketId).retains(entryInstant(entry), received));
@@ -388,10 +389,15 @@ public class CloudLoggingService {
         return retentions.computeIfAbsent(project + "/" + bucketId, k -> bucketService.retention(project, bucketId));
     }
 
-    /** The {@code projects/{project}} a log name belongs to, or null for a folder, organization or billing log. */
-    private static String owningProject(String logName) {
+    /**
+     * The project, folder, organization or billing account a log name belongs to, such as {@code projects/p}: "By
+     * default, Cloud Logging routes all log entries to log buckets in the project, folder, or organization where
+     * they originate" (https://docs.cloud.google.com/logging/docs/routing/overview). Null for another name.
+     */
+    private static String owningContainer(String logName) {
         int marker = logName.indexOf("/logs/");
-        return logName.startsWith("projects/") && marker > 0 ? logName.substring(0, marker) : null;
+        return marker > 0 && CloudLoggingBucketService.isContainer(logName.substring(0, marker))
+                ? logName.substring(0, marker) : null;
     }
 
     /** The audit logs Cloud Audit Logs writes, named {@code {parent}/logs/cloudaudit.googleapis.com%2F{type}}. */

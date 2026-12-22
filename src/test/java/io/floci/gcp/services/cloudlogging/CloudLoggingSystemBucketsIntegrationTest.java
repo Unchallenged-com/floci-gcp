@@ -26,7 +26,10 @@ import org.junit.jupiter.api.Test;
 import java.net.URI;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 
 import static io.floci.gcp.services.cloudlogging.AuditLogIntegrationTest.activity;
@@ -228,5 +231,88 @@ class CloudLoggingSystemBucketsIntegrationTest {
                 new JsonPath(toJson(entries.get(3))).getMap("resource.labels"));
         assertEquals(12, payload(entries.get(4)).getInt("status.code"));
         assertEquals("disabled", payload(entries.get(5)).getString("request.updateMask"));
+    }
+
+    @Test
+    void everyFolderOrganizationAndBillingAccountListsItsRequiredAndDefaultBucketsAndSinks() throws Exception {
+        for (String parent : nonProjectParents()) {
+            String buckets = "/v2/" + parent + "/locations/global/buckets";
+            given().when().get(buckets).then().statusCode(200)
+                    .body("buckets.name", equalTo(List.of(parent + "/locations/global/buckets/_Required",
+                            parent + "/locations/global/buckets/_Default")))
+                    .body("buckets.retentionDays", equalTo(List.of(400, 30)))
+                    .body("buckets.locked", equalTo(Arrays.asList(true, null)));
+            given().when().get(buckets + "/_Default").then().statusCode(200)
+                    .body("name", equalTo(parent + "/locations/global/buckets/_Default"));
+            given().when().get("/v2/" + parent + "/sinks").then().statusCode(200)
+                    .body("sinks.name", equalTo(List.of("_Required", "_Default")))
+                    .body("sinks.destination", equalTo(List.of(
+                            "logging.googleapis.com/" + parent + "/locations/global/buckets/_Required",
+                            "logging.googleapis.com/" + parent + "/locations/global/buckets/_Default")))
+                    .body("sinks.filter", equalTo(List.of(REQUIRED_FILTER, DEFAULT_FILTER)));
+        }
+
+        String organization = nonProjectParents().getFirst();
+        ManagedChannel channel = ManagedChannelBuilder.forAddress(endpoint.getHost(), endpoint.getPort())
+                .usePlaintext().build();
+        try {
+            ConfigServiceV2Grpc.ConfigServiceV2BlockingStub config = ConfigServiceV2Grpc.newBlockingStub(channel)
+                    .withDeadlineAfter(10, TimeUnit.SECONDS);
+            assertTrue(config.getBucket(GetBucketRequest.newBuilder()
+                    .setName(organization + "/locations/global/buckets/_Required").build()).getLocked());
+            assertEquals(List.of("_Required", "_Default"), config.listSinks(ListSinksRequest.newBuilder()
+                    .setParent(organization).build()).getSinksList().stream().map(LogSink::getName).toList());
+        } finally {
+            channel.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void requiredBucketAndSinkOfAFolderOrganizationOrBillingAccountRefuseEveryChange() {
+        for (String parent : nonProjectParents()) {
+            String bucket = parent + "/locations/global/buckets/_Required";
+            given().urlEncodingEnabled(false).contentType("application/json").body(Map.of("retentionDays", 1))
+                    .when().patch("/v2/" + bucket + "?updateMask=retentionDays").then().statusCode(400)
+                    .body("error.status", equalTo("FAILED_PRECONDITION"));
+            given().when().delete("/v2/" + bucket).then().statusCode(400);
+            given().when().delete("/v2/" + parent + "/locations/global/buckets/_Default").then().statusCode(400);
+            given().urlEncodingEnabled(false).contentType("application/json").body(Map.of("disabled", true))
+                    .when().patch("/v2/" + parent + "/sinks/_Required?updateMask=disabled").then().statusCode(403);
+            given().when().delete("/v2/" + parent + "/sinks/_Required").then().statusCode(403)
+                    .body("error.message", equalTo("Sink _Required cannot be deleted"));
+            given().when().delete("/v2/" + parent + "/sinks/_Default").then().statusCode(403)
+                    .body("error.message", equalTo("Sink _Default cannot be deleted. Consider disabling instead"));
+            given().when().get("/v2/" + parent + "/sinks/_Required").then().statusCode(200)
+                    .body("filter", equalTo(REQUIRED_FILTER)).body("disabled", equalTo(null));
+        }
+    }
+
+    @Test
+    void defaultSinkOfAFolderOrganizationOrBillingAccountCanBeDisabled() {
+        for (String parent : nonProjectParents()) {
+            given().urlEncodingEnabled(false).contentType("application/json").body(Map.of("disabled", true))
+                    .when().patch("/v2/" + parent + "/sinks/_Default?updateMask=disabled").then().statusCode(200)
+                    .body("disabled", equalTo(true))
+                    .body("destination", equalTo("logging.googleapis.com/" + parent
+                            + "/locations/global/buckets/_Default"));
+            given().when().get("/v2/" + parent + "/sinks/_Default").then().statusCode(200)
+                    .body("disabled", equalTo(true));
+            // Only a project's _Default bucket has a configurable retention, and "you can't extend the retention
+            // period of a log bucket that is in a folder or organization".
+            given().urlEncodingEnabled(false).contentType("application/json").body(Map.of("retentionDays", 60))
+                    .when().patch("/v2/" + parent + "/locations/global/buckets/_Default?updateMask=retentionDays")
+                    .then().statusCode(501);
+            given().when().get("/v2/" + parent + "/locations/global/buckets/_Default").then().statusCode(200)
+                    .body("retentionDays", equalTo(30));
+        }
+    }
+
+    /** An organization, a folder and a billing account of their own, so tests do not share their sinks. */
+    static List<String> nonProjectParents() {
+        String billingAccount = UUID.randomUUID().toString().replace("-", "").substring(0, 18)
+                .toUpperCase(Locale.ROOT).replaceAll("(.{6})(.{6})(.{6})", "$1-$2-$3");
+        return List.of("organizations/" + ThreadLocalRandom.current().nextLong(100_000_000_000L, 999_999_999_999L),
+                "folders/" + ThreadLocalRandom.current().nextLong(100_000_000_000L, 999_999_999_999L),
+                "billingAccounts/" + billingAccount);
     }
 }

@@ -44,7 +44,7 @@ import java.util.regex.Pattern;
 public class CloudLoggingIamAuthorizationAdapter implements IamAuthorizationAdapter {
     private static final String PARENT = "(?:projects/[^/]+|organizations/[^/:]+)";
     private static final String SINK = PARENT + "/sinks/(?:[A-Za-z0-9][A-Za-z0-9_.-]{0,99}|_Required|_Default)";
-    private static final String BUCKET = "projects/[^/]+/locations/[^/]+/buckets/[^/]+";
+    private static final String BUCKET = PARENT + "/locations/[^/]+/buckets/[^/]+";
     private static final Set<String> BUCKET_READ = Set.of("logging.buckets.get", "logging.buckets.list");
     private static final Set<String> BUCKET_WRITE = Set.of("logging.buckets.get", "logging.buckets.list",
             "logging.buckets.update", "logging.buckets.delete");
@@ -76,6 +76,7 @@ public class CloudLoggingIamAuthorizationAdapter implements IamAuthorizationAdap
     @Override
     public Set<Class<?>> restControllers() {
         return Set.of(CloudLoggingConfigHttpController.class, CloudLoggingBucketHttpController.class,
+                CloudLoggingParentBucketHttpController.class,
                 CloudLoggingMetricsHttpController.class, CloudLoggingHttpController.class);
     }
 
@@ -109,7 +110,8 @@ public class CloudLoggingIamAuthorizationAdapter implements IamAuthorizationAdap
             }
         }
         if (method.endsWith("Bucket") || method.endsWith("Buckets")) {
-            String parent = "projects/" + path.get("project") + "/locations/" + path.get("location");
+            String parent = path.getOrDefault("parentType", "projects") + "/" + path.get("parentId") + "/locations/"
+                    + path.get("location");
             String bucket = path.containsKey("bucketId") ? parent + "/buckets/" + path.get("bucketId") : parent;
             return switch (method) {
                 case "listBuckets" -> new IamOperation("ListBuckets", parent);
@@ -318,9 +320,9 @@ public class CloudLoggingIamAuthorizationAdapter implements IamAuthorizationAdap
                     name, project, project, true));
         }
         if (name != null && name.matches(BUCKET)) {
-            String project = name.substring(0, name.indexOf("/locations/"));
+            String parent = name.substring(0, name.indexOf("/locations/"));
             return Optional.of(new IamResource("logging.googleapis.com", "logging.googleapis.com/LogBucket",
-                    name, project, project, true));
+                    name, parent, parent.startsWith("projects/") ? parent : null, true));
         }
         if (name != null && name.matches(SINK)) {
             String parent = name.substring(0, name.indexOf("/sinks/"));
@@ -411,12 +413,12 @@ public class CloudLoggingIamAuthorizationAdapter implements IamAuthorizationAdap
     }
 
     private IamResource bucketListResource(String name) {
-        if (!name.matches("projects/[^/]+/locations/[^/]+")) {
+        if (!name.matches(PARENT + "/locations/[^/]+")) {
             throw unsupported("log bucket parent " + name);
         }
-        String project = name.substring(0, name.indexOf("/locations/"));
-        return new IamResource("logging.googleapis.com", "logging.googleapis.com/LogBucket", name, project, project,
-                true);
+        String parent = name.substring(0, name.indexOf("/locations/"));
+        return new IamResource("logging.googleapis.com", "logging.googleapis.com/LogBucket", name, parent,
+                parent.startsWith("projects/") ? parent : null, true);
     }
 
     private IamResource listResource(String name) {

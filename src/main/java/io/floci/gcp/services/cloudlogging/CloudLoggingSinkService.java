@@ -43,8 +43,9 @@ public class CloudLoggingSinkService {
 
     private static final String STORAGE_PREFIX = "storage.googleapis.com/";
 
-    // Every project has the _Required and _Default sinks, routing to its buckets of the same name; their filters
-    // are the documented ones (https://docs.cloud.google.com/logging/docs/routing/overview).
+    // "For each Google Cloud project, billing account, folder, and organization, Cloud Logging creates two log
+    // sinks, one named _Required and the other named _Default", routing to its buckets of the same name; their
+    // filters are the documented ones (https://docs.cloud.google.com/logging/docs/routing/overview).
     private static final String REQUIRED = CloudLoggingBucketService.REQUIRED;
     private static final String DEFAULT = CloudLoggingBucketService.DEFAULT;
     // The log IDs the _Required sink routes, whose entries cannot be deleted.
@@ -137,10 +138,8 @@ public class CloudLoggingSinkService {
         synchronized (sinkLock) {
             // Real projects list _Required, then _Default, before their own sinks.
             List<String> keys = new ArrayList<>();
-            if (parent.startsWith("projects/")) {
-                keys.add(parent + "/sinks/" + REQUIRED);
-                keys.add(parent + "/sinks/" + DEFAULT);
-            }
+            keys.add(parent + "/sinks/" + REQUIRED);
+            keys.add(parent + "/sinks/" + DEFAULT);
             keys.addAll(sinks.keys().stream().filter(key -> key.startsWith(parent + "/sinks/"))
                     .filter(key -> !isSystemSink(key)).sorted().toList());
             int boundedPageSize = pageSize > 0 ? Math.min(pageSize, keys.size()) : keys.size();
@@ -208,7 +207,7 @@ public class CloudLoggingSinkService {
 
     /**
      * The _Default sink's filter, exclusions, description and disabled flag change; its destination stays the
-     * project's _Default bucket. The _Required sink cannot change.
+     * _Default bucket of its project, folder, organization or billing account. The _Required sink cannot change.
      */
     private LogSink updateSystemSink(String name, LogSink requested, FieldMask mask) {
         if (name.endsWith("/sinks/" + REQUIRED)) {
@@ -237,17 +236,18 @@ public class CloudLoggingSinkService {
     }
 
     /**
-     * The project's buckets its _Required and _Default sinks route to, by bucket ID, with the entries each routes:
+     * The buckets of a project, folder, organization or billing account its _Required and _Default sinks route to,
+     * by bucket ID, with the entries each routes:
      * "every log sink in that resource independently evaluates it" (https://docs.cloud.google.com/logging/docs/routing/overview),
      * and "if you disable the _Default sink, then no log entries are routed to the _Default bucket"
      * (https://docs.cloud.google.com/logging/docs/export/configure_export_v2).
      */
-    Map<String, Predicate<StoredLogEntry>> systemBucketRoutes(String project) {
+    Map<String, Predicate<StoredLogEntry>> systemBucketRoutes(String container) {
         Map<String, Predicate<StoredLogEntry>> routes = new LinkedHashMap<>();
         for (String bucketId : List.of(REQUIRED, DEFAULT)) {
             LogSink sink;
             synchronized (sinkLock) {
-                sink = current(project + "/sinks/" + bucketId);
+                sink = current(container + "/sinks/" + bucketId);
             }
             if (!sink.getDisabled()) {
                 routes.put(bucketId, SinkRouting.routes(sink));
@@ -256,7 +256,10 @@ public class CloudLoggingSinkService {
         return routes;
     }
 
-    /** The stored sink, or a project's _Required or _Default sink as the project was created with it. */
+    /**
+     * The stored sink, or a _Required or _Default sink as its project, folder, organization or billing account was
+     * created with it.
+     */
     private LogSink current(String name) {
         Optional<StoredLogSink> stored = sinks.get(name);
         if (stored.isPresent()) {
@@ -274,8 +277,7 @@ public class CloudLoggingSinkService {
     }
 
     private static boolean isSystemSink(String name) {
-        return name.startsWith("projects/")
-                && (name.endsWith("/sinks/" + REQUIRED) || name.endsWith("/sinks/" + DEFAULT));
+        return name.endsWith("/sinks/" + REQUIRED) || name.endsWith("/sinks/" + DEFAULT);
     }
 
     /** The errors real projects return when deleting a system sink, also used for changing _Required. */

@@ -85,8 +85,8 @@ class CloudLoggingIamAuthorizationAdapterServiceTest {
         assertEquals(Set.of("listBuckets", "getBucket", "updateBucket", "deleteBucket"), handlers);
         String parent = "projects/test-project/locations/global";
         String bucket = parent + "/buckets/_Default";
-        Map<String, String> location = Map.of("project", "test-project", "location", "global");
-        Map<String, String> named = Map.of("project", "test-project", "location", "global", "bucketId", "_Default");
+        Map<String, String> location = Map.of("parentId", "test-project", "location", "global");
+        Map<String, String> named = Map.of("parentId", "test-project", "location", "global", "bucketId", "_Default");
         ObjectMapper mapper = CoreJackson.jsonMapper();
         assertBucketCheck(adapter.restOperation("listBuckets", location, mapper.createObjectNode()),
                 "logging.buckets.list", parent);
@@ -109,6 +109,19 @@ class CloudLoggingIamAuthorizationAdapterServiceTest {
         assertCheck(adapter.grpcOperation("UpdateSink", UpdateSinkRequest.newBuilder()
                 .setSinkName("projects/test-project/sinks/_Default").build()), "logging.sinks.update",
                 "projects/test-project/sinks/_Default");
+
+        // An organization's buckets are checked on the organization's policy, as its sinks are.
+        Map<String, String> organization = Map.of("parentType", "organizations", "parentId", "123",
+                "location", "global", "bucketId", "_Default");
+        String organizationBucket = "organizations/123/locations/global/buckets/_Default";
+        assertBucketCheck(adapter.restOperation("updateBucket", organization, mapper.createObjectNode()),
+                "logging.buckets.update", organizationBucket);
+        assertEquals("organizations/123", adapter.checks(adapter.grpcOperation("GetBucket",
+                GetBucketRequest.newBuilder().setName(organizationBucket).build())).getFirst().resource()
+                .policyResource());
+        assertBucketCheck(adapter.grpcOperation("ListBuckets", ListBucketsRequest.newBuilder()
+                .setParent("organizations/123/locations/global").build()), "logging.buckets.list",
+                "organizations/123/locations/global");
     }
 
     @Test

@@ -54,7 +54,11 @@ class CloudLoggingSinkServiceTest {
         assertEquals("workspace-events", created.getName());
         assertTrue(created.getWriterIdentity().startsWith("serviceAccount:"));
         assertEquals(created, service.getSink(NAME));
-        assertEquals(List.of(created), service.listSinks(PARENT, 0, null).getSinksList());
+        // "For each Google Cloud project, billing account, folder, and organization, Cloud Logging creates two log
+        // sinks", listed before the parent's own.
+        assertEquals(List.of("_Required", "_Default", "workspace-events"),
+                service.listSinks(PARENT, 0, null).getSinksList().stream().map(LogSink::getName).toList());
+        assertEquals(List.of(created), own(service.listSinks(PARENT, 0, null)));
         assertEquals("project", service.getSink("projects/123456789/sinks/workspace-events").getFilter());
         assertEquals("other-org", service.getSink("organizations/987654321/sinks/workspace-events").getFilter());
         assertEquals(Status.Code.ALREADY_EXISTS, assertThrows(GcpException.class,
@@ -120,7 +124,7 @@ class CloudLoggingSinkServiceTest {
         }
         assertThrows(GcpException.class, () -> service.createSink(PARENT, REQUEST.toBuilder().clearDestination().build(), true));
         assertThrows(GcpException.class, () -> service.getSink("organizations/123/sinks/a/extra"));
-        assertTrue(service.listSinks(PARENT, 0, null).getSinksList().isEmpty());
+        assertTrue(own(service.listSinks(PARENT, 0, null)).isEmpty());
     }
 
     @Test
@@ -141,7 +145,9 @@ class CloudLoggingSinkServiceTest {
         service.createSink(PARENT, REQUEST.toBuilder().setName("b").build(), true);
         service.createSink(PARENT, REQUEST.toBuilder().setName("a").build(), true);
         service.createSink("organizations/1234567890", REQUEST.toBuilder().setName("c").build(), true);
-        ListSinksResponse first = service.listSinks(PARENT, 1, null);
+        ListSinksResponse system = service.listSinks(PARENT, 2, null);
+        assertEquals(List.of("_Required", "_Default"), system.getSinksList().stream().map(LogSink::getName).toList());
+        ListSinksResponse first = service.listSinks(PARENT, 1, system.getNextPageToken());
         assertEquals("a", first.getSinks(0).getName());
         assertFalse(first.getNextPageToken().isEmpty());
         ListSinksResponse second = service.listSinks(PARENT, 1, first.getNextPageToken());
@@ -239,7 +245,7 @@ class CloudLoggingSinkServiceTest {
         second.shutdownAll();
 
         StorageFactory third = factory(mode);
-        assertTrue(new CloudLoggingSinkService(third).listSinks(PARENT, 0, null).getSinksList().isEmpty());
+        assertTrue(own(new CloudLoggingSinkService(third).listSinks(PARENT, 0, null)).isEmpty());
         third.shutdownAll();
     }
 
@@ -322,7 +328,7 @@ class CloudLoggingSinkServiceTest {
             }
             first.get(5, TimeUnit.SECONDS);
             second.get(5, TimeUnit.SECONDS);
-            assertTrue(service.listSinks(PARENT, 0, null).getSinksList().isEmpty());
+            assertTrue(own(service.listSinks(PARENT, 0, null)).isEmpty());
             assertTrue(backend.get(NAME).isEmpty());
         } finally {
             releaseMutation.countDown();
@@ -335,9 +341,10 @@ class CloudLoggingSinkServiceTest {
         CloudLoggingSinkService service = new CloudLoggingSinkService(backend);
         service.createSink(PARENT, REQUEST.toBuilder().setName("a").build(), true);
         backend.put(PARENT + "/sinks/z", new StoredLogSink("not JSON", true));
+        String afterSystemSinks = service.listSinks(PARENT, 2, null).getNextPageToken();
         clearInvocations(backend);
 
-        ListSinksResponse first = service.listSinks(PARENT, 1, null);
+        ListSinksResponse first = service.listSinks(PARENT, 1, afterSystemSinks);
         assertEquals("a", first.getSinks(0).getName());
         verify(backend, never()).get(PARENT + "/sinks/z");
         verify(backend, never()).scan(any());
@@ -438,5 +445,11 @@ class CloudLoggingSinkServiceTest {
 
     private static FieldMask mask(String... paths) {
         return FieldMask.newBuilder().addAllPaths(List.of(paths)).build();
+    }
+
+    /** The parent's own sinks, without the _Required and _Default sinks every parent lists first. */
+    private static List<LogSink> own(ListSinksResponse response) {
+        return response.getSinksList().stream()
+                .filter(sink -> !List.of("_Required", "_Default").contains(sink.getName())).toList();
     }
 }

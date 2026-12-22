@@ -15,11 +15,17 @@ import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
+import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 
-/** Logging v2 REST {@code projects.locations.buckets}: list, get, patch and delete. */
-@Path("/v2/projects/{project}/locations/{location}/buckets")
+/**
+ * Logging v2 REST {@code projects.locations.buckets}: list, get, patch and delete. Its route names {@code projects}
+ * literally, as the other routes under {@code /v2/projects/{project}/locations/{location}} do, which a route with a
+ * parent type template would lose to; {@link CloudLoggingParentBucketHttpController} serves the other parents.
+ */
+@Path("/v2/projects/{parentId}/locations/{location}/buckets")
 @ApplicationScoped
 @Produces(MediaType.APPLICATION_JSON)
 @Consumes(MediaType.APPLICATION_JSON)
@@ -27,46 +33,54 @@ public class CloudLoggingBucketHttpController {
 
     private final CloudLoggingBucketService service;
 
+    CloudLoggingBucketHttpController() {
+        this.service = null;
+    }
+
     @Inject
     public CloudLoggingBucketHttpController(CloudLoggingBucketService service) {
         this.service = service;
     }
 
     @GET
-    public Response listBuckets(@PathParam("project") String project, @PathParam("location") String location,
-            @QueryParam("pageSize") @DefaultValue("0") int pageSize, @QueryParam("pageToken") String pageToken) {
-        return json(ProtoJson.print(service.listBuckets(parent(project, location), pageSize, pageToken)));
+    public Response listBuckets(@Context UriInfo uri, @PathParam("parentId") String parentId,
+            @PathParam("location") String location, @QueryParam("pageSize") @DefaultValue("0") int pageSize,
+            @QueryParam("pageToken") String pageToken) {
+        return json(ProtoJson.print(service.listBuckets(parent(uri, parentId, location), pageSize, pageToken)));
     }
 
     @GET
     @Path("/{bucketId}")
-    public Response getBucket(@PathParam("project") String project, @PathParam("location") String location,
-            @PathParam("bucketId") String bucketId) {
-        return json(ProtoJson.print(service.getBucket(parent(project, location) + "/buckets/" + bucketId)));
+    public Response getBucket(@Context UriInfo uri, @PathParam("parentId") String parentId,
+            @PathParam("location") String location, @PathParam("bucketId") String bucketId) {
+        String name = parent(uri, parentId, location) + "/buckets/" + bucketId;
+        return json(ProtoJson.print(service.getBucket(name)));
     }
 
     @PATCH
     @Path("/{bucketId}")
-    public Response updateBucket(@PathParam("project") String project, @PathParam("location") String location,
-            @PathParam("bucketId") String bucketId, @QueryParam("updateMask") String updateMask, String body) {
+    public Response updateBucket(@Context UriInfo uri, @PathParam("parentId") String parentId,
+            @PathParam("location") String location, @PathParam("bucketId") String bucketId,
+            @QueryParam("updateMask") String updateMask, String body) {
         // REST masks are lowerCamelCase; the service compares proto field names.
         FieldMask mask = FieldMaskUtil.fromJsonString(updateMask == null ? "" : updateMask);
         LogBucket bucket = ProtoJson.merge(body, LogBucket.newBuilder()).build();
-        return json(ProtoJson.print(service.updateBucket(parent(project, location) + "/buckets/" + bucketId,
-                bucket, mask)));
+        String name = parent(uri, parentId, location) + "/buckets/" + bucketId;
+        return json(ProtoJson.print(service.updateBucket(name, bucket, mask)));
     }
 
     @DELETE
     @Path("/{bucketId}")
     @Consumes(MediaType.WILDCARD)
-    public Response deleteBucket(@PathParam("project") String project, @PathParam("location") String location,
-            @PathParam("bucketId") String bucketId) {
-        service.deleteBucket(parent(project, location) + "/buckets/" + bucketId);
+    public Response deleteBucket(@Context UriInfo uri, @PathParam("parentId") String parentId,
+            @PathParam("location") String location, @PathParam("bucketId") String bucketId) {
+        service.deleteBucket(parent(uri, parentId, location) + "/buckets/" + bucketId);
         return json("{}");
     }
 
-    private static String parent(String project, String location) {
-        return "projects/" + project + "/locations/" + location;
+    private static String parent(UriInfo uri, String parentId, String location) {
+        String parentType = uri.getPathParameters().getFirst("parentType");
+        return (parentType == null ? "projects" : parentType) + "/" + parentId + "/locations/" + location;
     }
 
     private static Response json(String body) {

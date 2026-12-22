@@ -173,8 +173,9 @@ from its logical operators and regular expressions, field names are case-sensiti
 - `ListLogs`
 - `DeleteLog`
 - `CreateSink`, `GetSink`, `ListSinks`, `UpdateSink`, `DeleteSink` over gRPC and REST JSON
-- `ListBuckets`, `GetBucket`, `UpdateBucket`, `DeleteBucket` for a project's `_Required` and `_Default` buckets over
-  gRPC and REST JSON (see [System buckets and sinks](#system-buckets-and-sinks))
+- `ListBuckets`, `GetBucket`, `UpdateBucket`, `DeleteBucket` for the `_Required` and `_Default` buckets of a
+  project, folder, organization or billing account over gRPC and REST JSON (see
+  [System buckets and sinks](#system-buckets-and-sinks))
 - `CreateLogMetric`, `GetLogMetric`, `ListLogMetrics`, `UpdateLogMetric`, `DeleteLogMetric` over gRPC and REST JSON
   (see [Log-based metrics](#log-based-metrics))
 
@@ -239,16 +240,21 @@ restarts. Memory storage retains state only for the process lifetime.
 
 ## System buckets and sinks
 
-Every project has a `_Required` and a `_Default` log bucket in `global`, and a sink of the same name routing to
-each ([Routing overview](https://docs.cloud.google.com/logging/docs/routing/overview)). They are not created: every
-project lists them, as it was created with them, until `_Default` is changed.
+"For each Google Cloud project, billing account, folder, and organization, Cloud Logging creates two log sinks, one
+named _Required and the other named _Default", each routing to the log bucket of the same name in its resource, in
+`global` ([Routing overview](https://docs.cloud.google.com/logging/docs/routing/overview)). They are not created:
+every project, folder, organization and billing account lists them, as it was created with them, until `_Default` is
+changed. What follows holds for all four unless it names a project.
 
 | Operation | REST method and path |
 |---|---|
-| List | `GET /v2/projects/{project}/locations/{location}/buckets` (`-` for every location) |
-| Get | `GET /v2/projects/{project}/locations/global/buckets/{bucketId}` |
-| Update | `PATCH /v2/projects/{project}/locations/global/buckets/{bucketId}?updateMask=...` |
-| Delete | `DELETE /v2/projects/{project}/locations/global/buckets/{bucketId}` |
+| List | `GET /v2/{parent}/locations/{location}/buckets` (`-` for every location) |
+| Get | `GET /v2/{parent}/locations/global/buckets/{bucketId}` |
+| Update | `PATCH /v2/{parent}/locations/global/buckets/{bucketId}?updateMask=...` |
+| Delete | `DELETE /v2/{parent}/locations/global/buckets/{bucketId}` |
+
+`{parent}` is `projects/{project}`, `folders/{folder}`, `organizations/{organization}` or
+`billingAccounts/{billingAccount}`.
 
 - `_Required` keeps its entries 400 days and `_Default` 30 days
   ([Quotas and limits](https://docs.cloud.google.com/logging/quotas)). Their descriptions are `Audit bucket` and
@@ -257,12 +263,16 @@ project lists them, as it was created with them, until `_Default` is changed.
   `_Default` is updated.
 - `_Default`'s `retentionDays` (1 to 3650 days, [Configure log buckets](https://docs.cloud.google.com/logging/docs/buckets))
   and `description` can be updated; the update mask is required. Its other mutable fields (`locked`,
-  `analyticsEnabled`, `restrictedFields`, `indexConfigs`, `cmekSettings`) fail with `UNIMPLEMENTED`.
+  `analyticsEnabled`, `restrictedFields`, `indexConfigs`, `cmekSettings`) fail with `UNIMPLEMENTED`. Only a
+  project's `_Default` retention can be changed: "You can also configure the retention period for the _Default log
+  bucket when that log bucket is in a project", and "you can't extend the retention period of a log bucket that is in
+  a folder or organization". How Cloud Logging refuses it is not documented, so changing the retention of a folder's,
+  organization's or billing account's `_Default` fails with `UNIMPLEMENTED`.
 - "You can't change the retention period of the _Required log bucket": every update or deletion of `_Required` fails
   with `FAILED_PRECONDITION` and "This bucket is locked. Locked buckets are immutable", the error of a locked bucket.
   "You can't delete the system-created log buckets": deleting `_Default` fails with `FAILED_PRECONDITION`. No other
   bucket exists; creating one is not supported. Buckets are listed `_Required` first.
-- `ListSinks` lists `_Required`, then `_Default`, then a project's own sinks. `_Required` routes the documented audit
+- `ListSinks` lists `_Required`, then `_Default`, then the parent's own sinks. `_Required` routes the documented audit
   logs, `LOG_ID("cloudaudit.googleapis.com/activity") OR ...`, and `_Default` everything else,
   `NOT LOG_ID("cloudaudit.googleapis.com/activity") AND ...`. Neither has a writer identity: "Sinks that have a
   destination that is a log bucket in the same project as the sink cannot have a writer_identity"
@@ -275,14 +285,16 @@ project lists them, as it was created with them, until `_Default` is changed.
 - In `enforce` mode, bucket methods check `logging.buckets.list`, `get`, `update` and `delete` on the bucket (or the
   parent location for list), granted by `roles/logging.viewer` and `roles/logging.privateLogViewer` (list and get)
   and `roles/logging.configWriter` and `roles/logging.admin`
-  ([Logging roles](https://docs.cloud.google.com/iam/docs/roles-permissions/logging)).
+  ([Logging roles](https://docs.cloud.google.com/iam/docs/roles-permissions/logging)), in a project or an
+  organization, as for sinks.
 - `UpdateBucket` and `DeleteBucket`, and `UpdateSink` and `DeleteSink` on the system sinks, write Admin Activity
   entries, refused calls included with their status; `GetBucket` and `ListBuckets` are Data Access (`ADMIN_READ`)
   ([Cloud Logging audit logging](https://docs.cloud.google.com/logging/docs/audit-logging)). Bucket entries name an
-  `audited_resource` (`service`, `method`, `project_id`), as a captured `UpdateBucket` entry does.
-- A project's entries are stored in the buckets its system sinks route them to: "every log sink in that resource
-  independently evaluates" an entry, and "If the log entry matches the inclusion filter and at least one exclusion
-  filter, then it isn't routed" ([Routing and storage overview](https://docs.cloud.google.com/logging/docs/routing/overview)).
+  `audited_resource` (`service`, `method`, `project_id`), as a captured `UpdateBucket` entry does. Only a
+  project's bucket calls are recorded.
+- The entries of a project, folder, organization or billing account are stored in the buckets its system sinks route
+  them to: "every log sink in that resource independently evaluates" an entry, and "If the log entry matches the
+  inclusion filter and at least one exclusion filter, then it isn't routed" ([Routing and storage overview](https://docs.cloud.google.com/logging/docs/routing/overview)).
   An entry `_Default`'s filter rejects or an active exclusion matches is not stored in `_Default`, and "if you disable
   the `_Default` sink, then no log entries are routed to the `_Default` bucket"
   ([Route logs to supported destinations](https://docs.cloud.google.com/logging/docs/export/configure_export_v2)).
@@ -301,8 +313,6 @@ project lists them, as it was created with them, until `_Default` is changed.
   retention rules apply going forward and not retroactively": an entry that had aged out does not come back
   ([Configure log buckets](https://docs.cloud.google.com/logging/docs/buckets)). Retention is enforced immediately,
   where Cloud Logging's is "an eventually-consistent process".
-- Folders, organizations and billing accounts have no system buckets or sinks in the emulator: their entries are
-  stored and listed as they are received.
 
 Changes to `_Default` use `cloudlogging-buckets.json`, `cloudlogging-bucket-retention.json` (the history of its
 retention changes) and `cloudlogging-sinks.json` through `StorageFactory`.

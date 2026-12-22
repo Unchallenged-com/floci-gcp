@@ -1,6 +1,8 @@
 package io.floci.gcp.services.cloudlogging;
 
+import io.floci.gcp.services.cloudlogging.model.StoredLogEntry;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
@@ -18,6 +20,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @QuarkusTest
 class CloudLoggingDefaultBucketRoutingIntegrationTest {
+
+    @Inject
+    CloudLoggingService logging;
 
     private static final String DEFAULT_FILTER = "NOT LOG_ID(\"cloudaudit.googleapis.com/activity\") AND "
             + "NOT LOG_ID(\"externalaudit.googleapis.com/activity\") AND "
@@ -91,6 +96,27 @@ class CloudLoggingDefaultBucketRoutingIntegrationTest {
         assertEquals(List.of("ten-days", "two-days"), texts(project, "app"));
     }
 
+    @Test
+    void theSystemSinksOfAFolderOrganizationOrBillingAccountRouteItsEntriesToItsBuckets() {
+        for (String parent : CloudLoggingSystemBucketsIntegrationTest.nonProjectParents()) {
+            Instant now = Instant.now();
+            writeTo(parent, "app", entry("INFO", "before", null),
+                    entry("INFO", "past-retention", now.minus(40, ChronoUnit.DAYS)));
+            patchDefaultSink(parent, "disabled", Map.of("disabled", true));
+            writeTo(parent, "app", entry("INFO", "while-disabled", null));
+            // An Admin Activity entry of the parent itself, which only its _Required sink routes.
+            StoredLogEntry audit = new StoredLogEntry();
+            audit.setLogName(parent + "/logs/cloudaudit.googleapis.com%2Factivity");
+            audit.setTextPayload("audit");
+            logging.writeAuditEntries(List.of(audit));
+            patchDefaultSink(parent, "disabled", Map.of("disabled", false));
+            writeTo(parent, "app", entry("INFO", "after", null));
+
+            assertEquals(List.of("before", "after"), listed(parent, "LOG_ID(\"app\")"), parent);
+            assertEquals(List.of("audit"), listed(parent, "LOG_ID(\"cloudaudit.googleapis.com/activity\")"), parent);
+        }
+    }
+
     private static Map<String, Object> entry(String severity, String text, Instant timestamp) {
         Map<String, Object> entry = new LinkedHashMap<>();
         entry.put("severity", severity);
@@ -103,16 +129,24 @@ class CloudLoggingDefaultBucketRoutingIntegrationTest {
 
     @SafeVarargs
     private static void write(String project, String logId, Map<String, Object>... entries) {
+        writeTo("projects/" + project, logId, entries);
+    }
+
+    @SafeVarargs
+    private static void writeTo(String parent, String logId, Map<String, Object>... entries) {
         given().urlEncodingEnabled(false).contentType("application/json")
-                .body(Map.of("logName", "projects/" + project + "/logs/" + logId,
+                .body(Map.of("logName", parent + "/logs/" + logId,
                         "resource", Map.of("type", "global"), "entries", List.of(entries)))
                 .when().post("/v2/entries:write").then().statusCode(200);
     }
 
     private static List<String> texts(String project, String logId) {
+        return listed("projects/" + project, "LOG_ID(\"" + logId + "\")");
+    }
+
+    private static List<String> listed(String parent, String filter) {
         List<Map<String, Object>> entries = given().urlEncodingEnabled(false).contentType("application/json")
-                .body(Map.of("resourceNames", List.of("projects/" + project),
-                        "filter", "LOG_ID(\"" + logId + "\")"))
+                .body(Map.of("resourceNames", List.of(parent), "filter", filter))
                 .when().post("/v2/entries:list").then().statusCode(200).extract().jsonPath().getList("entries");
         List<String> texts = new ArrayList<>();
         if (entries != null) {
@@ -123,7 +157,8 @@ class CloudLoggingDefaultBucketRoutingIntegrationTest {
 
     private static void patchDefaultSink(String project, String updateMask, Map<String, Object> body) {
         given().urlEncodingEnabled(false).contentType("application/json").body(body)
-                .when().patch("/v2/projects/" + project + "/sinks/_Default?updateMask=" + updateMask)
+                .when().patch("/v2/" + (project.contains("/") ? project : "projects/" + project)
+                        + "/sinks/_Default?updateMask=" + updateMask)
                 .then().statusCode(200);
     }
 

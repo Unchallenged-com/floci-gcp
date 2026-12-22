@@ -24,8 +24,9 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * A project's {@code _Required} and {@code _Default} log buckets in {@code global}, which every project has
- * (https://docs.cloud.google.com/logging/docs/routing/overview). Only {@code _Default}'s changes are stored.
+ * The {@code _Required} and {@code _Default} log buckets in {@code global} that every project, folder, organization
+ * and billing account has (https://docs.cloud.google.com/logging/docs/routing/overview). Only {@code _Default}'s
+ * changes are stored.
  */
 @ApplicationScoped
 public class CloudLoggingBucketService {
@@ -33,6 +34,7 @@ public class CloudLoggingBucketService {
     static final String REQUIRED = "_Required";
     static final String DEFAULT = "_Default";
     private static final String LOCATION = "global";
+    private static final Set<String> CONTAINERS = Set.of("projects", "folders", "organizations", "billingAccounts");
     // The descriptions real projects report; _Required is reported locked.
     private static final Map<String, String> DESCRIPTIONS = Map.of(REQUIRED, "Audit bucket", DEFAULT, "Default bucket");
     // _Required keeps its entries 400 days, _Default 30 unless changed (https://docs.cloud.google.com/logging/quotas).
@@ -68,7 +70,7 @@ public class CloudLoggingBucketService {
 
     public ListBucketsResponse listBuckets(String parent, int pageSize, String pageToken) {
         String[] parts = parent == null ? new String[0] : parent.split("/", -1);
-        if (parts.length != 4 || !"projects".equals(parts[0]) || !"locations".equals(parts[2])
+        if (parts.length != 4 || !CONTAINERS.contains(parts[0]) || !"locations".equals(parts[2])
                 || !validSegment(parts[1]) || !validSegment(parts[3])) {
             throw GcpException.invalidArgument("Invalid bucket parent: " + parent);
         }
@@ -116,6 +118,13 @@ public class CloudLoggingBucketService {
                 throw GcpException.unimplemented("Updating the _Default bucket's " + path + " is not supported");
             }
         }
+        // "You can also configure the retention period for the _Default log bucket when that log bucket is in a
+        // project", and "you can't extend the retention period of a log bucket that is in a folder or organization"
+        // (https://docs.cloud.google.com/logging/docs/buckets): how a folder's, organization's or billing account's
+        // bucket refuses a change is not documented.
+        if (updateMask.getPathsList().contains("retention_days") && !"projects".equals(parts[0])) {
+            throw GcpException.unimplemented("Updating the retention of a bucket outside a project is not supported");
+        }
         synchronized (bucketLock) {
             LogBucket.Builder updated = read(project, bucketId).toBuilder();
             if (updateMask.getPathsList().contains("description")) {
@@ -140,7 +149,13 @@ public class CloudLoggingBucketService {
         }
     }
 
-    /** The retention of a project's {@code _Required} or {@code _Default} bucket, as of now. */
+    /** Whether a name is a project, folder, organization or billing account, such as {@code organizations/123}. */
+    static boolean isContainer(String name) {
+        String[] parts = name.split("/", -1);
+        return parts.length == 2 && CONTAINERS.contains(parts[0]) && validSegment(parts[1]);
+    }
+
+    /** The retention of a {@code _Required} or {@code _Default} bucket of a project or other container, as of now. */
     Retention retention(String project, String bucketId) {
         synchronized (bucketLock) {
             return new Retention(RETENTION_DAYS.get(bucketId),
@@ -193,10 +208,10 @@ public class CloudLoggingBucketService {
         throw GcpException.failedPrecondition("The _Default bucket cannot be deleted: " + name);
     }
 
-    /** {@code [projects, id, locations, global, buckets, bucket]}, or NOT_FOUND for a bucket a project lacks. */
+    /** {@code [projects, id, locations, global, buckets, bucket]}, or NOT_FOUND for a bucket the container lacks. */
     private static String[] parseName(String name) {
         String[] parts = name == null ? new String[0] : name.split("/", -1);
-        if (parts.length != 6 || !"projects".equals(parts[0]) || !"locations".equals(parts[2])
+        if (parts.length != 6 || !CONTAINERS.contains(parts[0]) || !"locations".equals(parts[2])
                 || !"buckets".equals(parts[4]) || !validSegment(parts[1]) || !validSegment(parts[3])
                 || !validSegment(parts[5])) {
             throw GcpException.invalidArgument("Invalid bucket resource name: " + name);
