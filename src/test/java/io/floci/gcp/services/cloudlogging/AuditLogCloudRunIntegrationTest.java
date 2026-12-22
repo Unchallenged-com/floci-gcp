@@ -46,5 +46,7 @@ class AuditLogCloudRunIntegrationTest {
                 createdEntry.getMap("resource.labels"));
         assertEquals(List.of(Map.of("action", "ADD", "role", "roles/run.invoker", "member", "allUsers")),
                 payload(entries.get(1)).getList("serviceData.policyDelta.bindingDeltas"));
+        assertEquals("type.googleapis.com/google.iam.v1.SetIamPolicyRequest",
+                payload(entries.get(1)).getString("request.'@type'"));
     }
 }

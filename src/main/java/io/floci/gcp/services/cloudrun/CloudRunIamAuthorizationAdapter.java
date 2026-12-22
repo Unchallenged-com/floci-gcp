@@ -90,8 +90,10 @@ public class CloudRunIamAuthorizationAdapter implements IamAuthorizationAdapter 
         if (parts.length < 6) {
             return Optional.empty();
         }
-        Map<String, Object> audited = AuditedMethod.request(
-                "google.cloud.run.v2." + operation.name() + "Request", null);
+        // SetIamPolicy takes google.iam.v1.SetIamPolicyRequest (google/cloud/run/v2/service.proto).
+        Map<String, Object> audited = AuditedMethod.request("SetIamPolicy".equals(operation.name())
+                ? "google.iam.v1.SetIamPolicyRequest"
+                : "google.cloud.run.v2." + operation.name() + "Request", null);
         switch (operation.name()) {
             case "CreateService" -> {
                 audited.put("parent", operation.resource());
