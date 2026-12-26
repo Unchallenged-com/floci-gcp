@@ -10,12 +10,14 @@ import io.floci.gcp.services.iam.authorization.IamAuthorizationAdapter;
 import io.floci.gcp.services.iam.authorization.IamOperation;
 import io.floci.gcp.services.iam.authorization.IamPermissionCheck;
 import io.floci.gcp.services.iam.model.StoredServiceAccount;
+import io.floci.gcp.services.iam.model.StoredServiceAccountKey;
 import io.floci.gcp.services.iamcredentials.IamCredentialsController;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -67,6 +69,15 @@ public class IamServiceAccountAuthorizationAdapter implements IamAuthorizationAd
             "getPoolIamPolicy", "setPoolIamPolicy", "testPoolIamPermissions",
             "createProvider", "getProvider", "listProviders", "patchProvider", "deleteProvider",
             "undeleteProvider", "getPoolOperation", "getProviderOperation");
+    // Enum numbers of google/iam/admin/v1/iam.proto, which audit entries record as numbers.
+    private static final Map<String, Integer> PRIVATE_KEY_TYPES = Map.of(
+            "TYPE_UNSPECIFIED", 0, "TYPE_PKCS12_FILE", 1, "TYPE_GOOGLE_CREDENTIALS_FILE", 2);
+    private static final Map<String, Integer> KEY_ALGORITHMS = Map.of(
+            "KEY_ALG_UNSPECIFIED", 0, "KEY_ALG_RSA_1024", 1, "KEY_ALG_RSA_2048", 2);
+    private static final Map<String, Integer> KEY_ORIGINS = Map.of(
+            "ORIGIN_UNSPECIFIED", 0, "USER_PROVIDED", 1, "GOOGLE_PROVIDED", 2);
+    private static final Map<String, Integer> KEY_TYPES = Map.of(
+            "KEY_TYPE_UNSPECIFIED", 0, "USER_MANAGED", 1, "SYSTEM_MANAGED", 2);
     private static final Set<String> AUDITED = Set.of("CreateServiceAccount", "DeleteServiceAccount",
             "DisableServiceAccount", "EnableServiceAccount", "CreateServiceAccountKey", "DeleteServiceAccountKey",
             "UpdateServiceAccount", "SetIamPolicy", "GetServiceAccount", "GetServiceAccountKey",
@@ -330,11 +341,15 @@ public class IamServiceAccountAuthorizationAdapter implements IamAuthorizationAd
             }
         } else if ("SetIAMPolicy".equals(method)) {
             audited = AuditedMethod.request("google.iam.v1.SetIamPolicyRequest", null);
-            audited.put("resource", accountName);
+            audited.put("resource", callerName(request, accountName));
             audited.put("policy", AuditedMethod.value(request.body().path("policy")));
         } else {
             audited = AuditedMethod.request("google.iam.admin.v1." + method + "Request", null);
-            audited.put("name", name);
+            audited.put("name", callerName(request, name));
+            if ("CreateServiceAccountKey".equals(method)) {
+                putEnum(audited, "private_key_type", request.body().path("privateKeyType"), PRIVATE_KEY_TYPES);
+                putEnum(audited, "key_algorithm", request.body().path("keyAlgorithm"), KEY_ALGORITHMS);
+            }
         }
         String type = method.contains("ServiceAccountKey") ? "/ServiceAccountKey" : "/ServiceAccount";
         if (credentials) {
@@ -352,9 +367,97 @@ public class IamServiceAccountAuthorizationAdapter implements IamAuthorizationAd
                 Map.of("name", resourceName, "type", SERVICE + type), permissionType));
     }
 
+    /**
+     * What CreateServiceAccount and CreateServiceAccountKey answered, as their entries record it: the
+     * {@code ServiceAccount} or {@code ServiceAccountKey} message by its proto field names, enums as numbers and
+     * times as {@code Timestamp} messages, as captured entries show it. A key's private and public key data are
+     * never recorded.
+     */
+    @Override
+    public Optional<Map<String, Object>> auditedResponse(IamOperation operation, Object response) {
+        Map<String, Object> described = new LinkedHashMap<>();
+        if ("CreateServiceAccount".equals(operation.name()) && response instanceof StoredServiceAccount account) {
+            described.put("@type", "type.googleapis.com/google.iam.admin.v1.ServiceAccount");
+            putNonEmpty(described, "name", account.getName());
+            putNonEmpty(described, "project_id", account.getProjectId());
+            putNonEmpty(described, "unique_id", account.getUniqueId());
+            putNonEmpty(described, "email", account.getEmail());
+            putNonEmpty(described, "display_name", account.getDisplayName());
+            putNonEmpty(described, "description", account.getDescription());
+            putNonEmpty(described, "etag", account.getEtag());
+            if (account.isDisabled()) {
+                described.put("disabled", true);
+            }
+            return Optional.of(described);
+        }
+        if ("CreateServiceAccountKey".equals(operation.name()) && response instanceof StoredServiceAccountKey key) {
+            described.put("@type", "type.googleapis.com/google.iam.admin.v1.ServiceAccountKey");
+            putNonEmpty(described, "name", key.getName());
+            // A created key's privateKeyData is always a JSON credentials file.
+            described.put("private_key_type", PRIVATE_KEY_TYPES.get("TYPE_GOOGLE_CREDENTIALS_FILE"));
+            putEnum(described, "key_algorithm", key.getKeyAlgorithm(), KEY_ALGORITHMS);
+            putTimestamp(described, "valid_after_time", key.getValidAfterTime());
+            putTimestamp(described, "valid_before_time", key.getValidBeforeTime());
+            putEnum(described, "key_origin", key.getKeyOrigin(), KEY_ORIGINS);
+            putEnum(described, "key_type", key.getKeyType(), KEY_TYPES);
+            return Optional.of(described);
+        }
+        return Optional.empty();
+    }
+
     @Override
     public Set<String> auditedOperations() {
         return AUDITED;
+    }
+
+    /**
+     * The account or key name as the caller wrote it in the request path, such as
+     * {@code projects/-/serviceAccounts/{uniqueId}}: the request is the call's request message, which captured
+     * entries echo whichever form the caller used. Over gRPC, the name the operation was mapped from.
+     */
+    private static String callerName(AuditRequest request, String operationName) {
+        String rest = request.path().get("rest");
+        if (rest == null) {
+            return operationName;
+        }
+        int verb = rest.lastIndexOf(':');
+        if (verb > rest.lastIndexOf('/')) {
+            rest = rest.substring(0, verb);
+        }
+        rest = rest.replaceAll("/keys/?$", "");
+        return "projects/" + rest;
+    }
+
+    private static void putEnum(Map<String, Object> target, String key, JsonNode value, Map<String, Integer> numbers) {
+        if (value.isString()) {
+            putEnum(target, key, value.stringValue(), numbers);
+        }
+    }
+
+    private static void putEnum(Map<String, Object> target, String key, String value, Map<String, Integer> numbers) {
+        Integer number = value == null ? null : numbers.get(value);
+        if (number != null && number != 0) {
+            target.put(key, number);
+        }
+    }
+
+    private static void putTimestamp(Map<String, Object> target, String key, String value) {
+        if (value == null || value.isEmpty()) {
+            return;
+        }
+        Instant instant = Instant.parse(value);
+        Map<String, Object> timestamp = new LinkedHashMap<>();
+        timestamp.put("seconds", instant.getEpochSecond());
+        if (instant.getNano() != 0) {
+            timestamp.put("nanos", instant.getNano());
+        }
+        target.put(key, timestamp);
+    }
+
+    private static void putNonEmpty(Map<String, Object> target, String key, String value) {
+        if (value != null && !value.isEmpty()) {
+            target.put(key, value);
+        }
     }
 
     /**

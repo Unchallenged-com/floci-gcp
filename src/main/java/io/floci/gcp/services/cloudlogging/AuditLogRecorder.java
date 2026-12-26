@@ -124,15 +124,24 @@ public class AuditLogRecorder {
 
     /** Writes the call's entry; {@code code} is the call's {@code google.rpc.Code}. Never fails the call. */
     public void complete(Call call, int code, String message) {
+        complete(call, code, message, null);
+    }
+
+    /**
+     * Writes the call's entry, its {@code response} described by the adapter from {@code response}, the entity
+     * the call answered with. Never fails the call.
+     */
+    public void complete(Call call, int code, String message, Object response) {
         try {
-            logging.get().writeLogEntries(null, null, null, null, List.of(entry(call, code, message)), false);
+            logging.get().writeLogEntries(null, null, null, null, List.of(entry(call, code, message, response)),
+                    false);
         } catch (RuntimeException e) {
             LOG.warnf(e, "Failed to write the audit entry for %s on %s",
                     call.method().methodName(), call.method().resourceName());
         }
     }
 
-    private StoredLogEntry entry(Call call, int code, String message) {
+    private StoredLogEntry entry(Call call, int code, String message, Object response) {
         AuditedMethod method = call.method();
         Map<String, String> labels = new LinkedHashMap<>(method.resourceLabels());
         after(call).ifPresent(completed -> completed.resourceLabels().forEach((key, value) -> {
@@ -177,6 +186,9 @@ public class AuditLogRecorder {
                         .setPolicyDelta(policyDelta(write.before(), write.after())).build()));
                 audit.setResponse(policyResponse(write.after()));
             });
+        }
+        if (code == Code.OK_VALUE && !audit.hasResponse() && response != null) {
+            auditedResponse(call, response).ifPresent(described -> audit.setResponse(Structs.toStruct(described)));
         }
 
         StoredLogEntry entry = new StoredLogEntry();
@@ -252,6 +264,15 @@ public class AuditLogRecorder {
             return call.adapter().auditedMethod(call.operation(), call.request());
         } catch (RuntimeException e) {
             // A call that deleted its resource is described from before it ran.
+            return Optional.empty();
+        }
+    }
+
+    private static Optional<Map<String, Object>> auditedResponse(Call call, Object response) {
+        try {
+            return call.adapter().auditedResponse(call.operation(), response);
+        } catch (RuntimeException e) {
+            LOG.debugf(e, "No audit response for %s", call.operation().name());
             return Optional.empty();
         }
     }

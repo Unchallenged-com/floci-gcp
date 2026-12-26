@@ -574,7 +574,12 @@ Floci-issued service-account token; empty for anonymous and external credentials
 `authorizationInfo` per permission the call needs (`granted` is false, and so left out of proto3 JSON,
 when IAM refused the call; IAM entries name the service account or key type in `resourceAttributes`,
 without a `service`), `requestMetadata` (`callerIp`, `callerSuppliedUserAgent`,
-`requestAttributes.time`), and the RPC `request` with its `@type`. SetIamPolicy entries add
+`requestAttributes.time`), and the RPC `request` with its `@type`; IAM requests name the account or key as the
+caller did (`projects/-/serviceAccounts/{uniqueId}` stays so). CreateServiceAccount and CreateServiceAccountKey
+entries add what they created as `response`: the `ServiceAccount` or `ServiceAccountKey` by its proto field names,
+enums as numbers and times as `Timestamp` objects (`"valid_after_time": {"seconds": 1785847191}`), never the key's
+private or public key data. Whole numbers inside `request` and `response` are written as integers, as captured
+entries show them. SetIamPolicy entries add
 `serviceData` (`google.iam.v1.logging.AuditData` with the `policyDelta` of added and removed grants) and
 the resulting policy as `response`, both from the policy the call replaced and the one it stored, read
 with its write, so concurrent writers each record their own change. Severity is `NOTICE` on success and
@@ -633,8 +638,9 @@ evaluates, as `ADMIN_READ`. GenerateAccessToken requests carry `scope` and `life
 Data Access logs are not modeled.
 
 Deviations: `insertId` is a UUID; `authorizationInfo` lists each permission once, where captured project
-SetIamPolicy entries list the same check twice; `response` is only written for SetIamPolicy; IAM requests carry the
-request's name and, for CreateServiceAccount, its account fields, not every field; `requestAttributes`
+SetIamPolicy entries list the same check twice; `response` is only written for SetIamPolicy, CreateServiceAccount and CreateServiceAccountKey; IAM requests
+carry the request's name and, for CreateServiceAccount, its account fields and, for CreateServiceAccountKey, its key
+type and algorithm, not every field; `requestAttributes`
 always has `time`; IAM Credentials entries have no `operation`; `callerIp` is the client's address as the
 emulator sees it ([Caller address](#caller-address)), never `private` or `gce-internal-ip`; entries are written
 synchronously; `principalEmail` is never redacted. System Event and Policy Denied logs, Data Access entries of Cloud Storage and `ListLogEntries`,

@@ -12,6 +12,9 @@ import io.floci.gcp.core.common.ProtoJson;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -29,6 +32,7 @@ final class ProtoPayloads {
     static final String AUDIT_LOG_TYPE = "type.googleapis.com/" + AuditLog.getDescriptor().getFullName();
 
     private static final ObjectMapper JSON = CoreJackson.jsonMapper();
+    private static final double MAX_EXACT_DOUBLE = 0x1p53;
 
     private ProtoPayloads() {}
 
@@ -39,7 +43,7 @@ final class ProtoPayloads {
         }
         try {
             AuditLog.parseFrom(payload.getValue());
-            return ProtoJson.printReceivedAsMap(payload);
+            return wholeNumbers(ProtoJson.printReceivedAsMap(payload));
         } catch (InvalidProtocolBufferException e) {
             throw GcpException.invalidArgument("Invalid protoPayload: " + e.getMessage());
         }
@@ -50,7 +54,31 @@ final class ProtoPayloads {
         if (!(payload instanceof Map<?, ?> map) || !AUDIT_LOG_TYPE.equals(map.get("@type"))) {
             return null;
         }
-        return ProtoJson.printAsMap(ProtoJson.merge(write(map), Any.newBuilder()).build());
+        return wholeNumbers(ProtoJson.printAsMap(ProtoJson.merge(write(map), Any.newBuilder()).build()));
+    }
+
+    /**
+     * The stored payload with each whole number as an integer. An AuditLog's only numbers of type double are the
+     * values of its {@code Struct} fields ({@code request}, {@code response}, {@code metadata}), which proto3 JSON
+     * prints as {@code 2.0} where captured entries show {@code "private_key_type": 2} and
+     * {@code "seconds": 1785847191}.
+     */
+    @SuppressWarnings("unchecked")
+    private static <T> T wholeNumbers(T value) {
+        if (value instanceof Map<?, ?> map) {
+            Map<Object, Object> copy = new LinkedHashMap<>();
+            map.forEach((key, item) -> copy.put(key, wholeNumbers(item)));
+            return (T) copy;
+        }
+        if (value instanceof List<?> list) {
+            List<Object> copy = new ArrayList<>(list.size());
+            list.forEach(item -> copy.add(wholeNumbers(item)));
+            return (T) copy;
+        }
+        if (value instanceof Double number && number == Math.rint(number) && Math.abs(number) <= MAX_EXACT_DOUBLE) {
+            return (T) Long.valueOf(number.longValue());
+        }
+        return value;
     }
 
     static Any toAny(Object stored) {

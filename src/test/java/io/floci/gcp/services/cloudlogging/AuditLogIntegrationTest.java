@@ -112,6 +112,82 @@ class AuditLogIntegrationTest {
     }
 
     @Test
+    void serviceAccountAndKeyCreationRecordWhatTheyCreatedWithoutKeyMaterial() {
+        String project = project();
+        String email = "signer@" + project + ".iam.gserviceaccount.com";
+        String uniqueId = given().contentType("application/json")
+                .body(Map.of("accountId", "signer", "serviceAccount", Map.of("displayName", "Signer")))
+                .when().post("/v1/projects/" + project + "/serviceAccounts").then().statusCode(200)
+                .extract().path("uniqueId");
+        String keyName = given().contentType("application/json")
+                .body(Map.of("privateKeyType", "TYPE_GOOGLE_CREDENTIALS_FILE"))
+                .when().post("/v1/projects/-/serviceAccounts/" + email + "/keys").then().statusCode(200)
+                .extract().path("name");
+
+        List<Map<String, Object>> entries = activity(project);
+        assertEquals(List.of("google.iam.admin.v1.CreateServiceAccount", "google.iam.admin.v1.CreateServiceAccountKey"),
+                entries.stream().map(entry -> payload(entry).getString("methodName")).toList());
+
+        JsonPath account = payload(entries.getFirst());
+        assertEquals("type.googleapis.com/google.iam.admin.v1.ServiceAccount", account.getString("response.'@type'"));
+        assertEquals("projects/" + project + "/serviceAccounts/" + email, account.getString("response.name"));
+        assertEquals(email, account.getString("response.email"));
+        assertEquals(project, account.getString("response.project_id"));
+        assertEquals(uniqueId, account.getString("response.unique_id"));
+        assertEquals("Signer", account.getString("response.display_name"));
+        assertFalse(account.getMap("response").containsKey("displayName"));
+
+        JsonPath key = payload(entries.get(1));
+        assertEquals("projects/-/serviceAccounts/" + email, key.getString("request.name"));
+        assertEquals(2, key.getInt("request.private_key_type"));
+        assertEquals("type.googleapis.com/google.iam.admin.v1.ServiceAccountKey", key.getString("response.'@type'"));
+        assertEquals(keyName, key.getString("response.name"));
+        assertEquals(2, key.getInt("response.key_algorithm"));
+        assertEquals(2, key.getInt("response.private_key_type"));
+        assertEquals(2, key.getInt("response.key_origin"));
+        assertEquals(1, key.getInt("response.key_type"));
+        assertTrue(key.getLong("response.valid_after_time.seconds") > 0);
+        assertTrue(key.getLong("response.valid_before_time.seconds")
+                > key.getLong("response.valid_after_time.seconds"));
+        assertEquals(List.of("@type", "key_algorithm", "key_origin", "key_type", "name", "private_key_type",
+                "valid_after_time", "valid_before_time"), key.getMap("response").keySet().stream().sorted().toList());
+    }
+
+    @Test
+    void serviceAccountRequestsNameTheAccountAsTheCallerDid() {
+        String project = project();
+        String email = "named@" + project + ".iam.gserviceaccount.com";
+        String uniqueId = given().contentType("application/json").body(Map.of("accountId", "named"))
+                .when().post("/v1/projects/" + project + "/serviceAccounts").then().statusCode(200)
+                .extract().path("uniqueId");
+        String keyName = given().contentType("application/json").body(Map.of())
+                .when().post("/v1/projects/" + project + "/serviceAccounts/" + uniqueId + "/keys")
+                .then().statusCode(200).extract().path("name");
+        String keyId = keyName.substring(keyName.lastIndexOf('/') + 1);
+        given().urlEncodingEnabled(false).contentType("application/json").body(Map.of())
+                .when().post("/v1/projects/-/serviceAccounts/" + uniqueId + ":disable").then().statusCode(200);
+        given().when().delete("/v1/projects/-/serviceAccounts/" + email + "/keys/" + keyId).then().statusCode(200);
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body(Map.of("policy", Map.of("bindings", List.of(Map.of("role", "roles/iam.serviceAccountUser",
+                        "members", List.of("user:named@example.com"))))))
+                .when().post("/v1/projects/-/serviceAccounts/" + uniqueId + ":setIamPolicy").then().statusCode(200);
+
+        List<Map<String, Object>> entries = activity(project);
+        assertEquals(List.of("google.iam.admin.v1.CreateServiceAccount", "google.iam.admin.v1.CreateServiceAccountKey",
+                "google.iam.admin.v1.DisableServiceAccount", "google.iam.admin.v1.DeleteServiceAccountKey",
+                "google.iam.admin.v1.SetIAMPolicy"),
+                entries.stream().map(entry -> payload(entry).getString("methodName")).toList());
+        assertEquals("projects/" + project + "/serviceAccounts/" + uniqueId,
+                payload(entries.get(1)).getString("request.name"));
+        assertEquals("projects/-/serviceAccounts/" + uniqueId, payload(entries.get(2)).getString("request.name"));
+        assertEquals("projects/-/serviceAccounts/" + email + "/keys/" + keyId,
+                payload(entries.get(3)).getString("request.name"));
+        assertEquals("projects/-/serviceAccounts/" + uniqueId + "/keys/" + keyId,
+                payload(entries.get(3)).getString("resourceName"));
+        assertEquals("projects/-/serviceAccounts/" + uniqueId, payload(entries.get(4)).getString("request.resource"));
+    }
+
+    @Test
     void projectPolicyChangesRecordTheirBindingDeltas() {
         String project = project();
         String base = "/v1/projects/" + project;
@@ -261,8 +337,7 @@ class AuditLogIntegrationTest {
             assertEquals(Map.of("email_id", email, "project_id", project, "unique_id", uniqueId),
                     new JsonPath(toJson(entry)).getMap("resource.labels"));
             assertEquals("projects/-/serviceAccounts/" + uniqueId, payload(entry).getString("resourceName"));
-        }
-        assertEquals(List.of(
+        }        assertEquals(List.of(
                 Map.of("action", "ADD", "role", "roles/iam.serviceAccountUser",
                         "member", "user:" + uniqueId + "@example.com"),
                 Map.of("action", "REMOVE", "role", "roles/iam.serviceAccountUser",

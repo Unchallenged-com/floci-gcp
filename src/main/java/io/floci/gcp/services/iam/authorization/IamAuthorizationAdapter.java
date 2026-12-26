@@ -58,6 +58,14 @@ public interface IamAuthorizationAdapter {
     }
 
     /**
+     * The {@code response} of the audit entry of a call that succeeded, built from the entity the call answered
+     * with, or empty when its entry records none. Never key material or secret data.
+     */
+    default Optional<Map<String, Object>> auditedResponse(IamOperation operation, Object response) {
+        return Optional.empty();
+    }
+
+    /**
      * The names of the operations {@link #auditedMethod} may describe. Transports check it before they
      * read the request body, so a call that is not audited costs nothing more.
      */

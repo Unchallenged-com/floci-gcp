@@ -94,7 +94,7 @@ public class AuditRestFilter implements ContainerRequestFilter, ContainerRespons
             LOG.debugf(e, "No audit mapping for %s", resourceMethod);
             return;
         }
-        recorder.begin(adapter.get(), operation, new AuditRequest(context.getMethod(), body, query, false),
+        recorder.begin(adapter.get(), operation, new AuditRequest(context.getMethod(), body, query, false, path),
                         context.getHeaderString(HttpHeaders.AUTHORIZATION), ClientAddress.of(httpRequest),
                         context.getHeaderString(HttpHeaders.USER_AGENT))
                 .ifPresent(call -> context.setProperty(PROPERTY, call));
@@ -122,7 +122,7 @@ public class AuditRestFilter implements ContainerRequestFilter, ContainerRespons
         request.removeProperty(PROPERTY);
         int status = response.getStatus();
         if (status >= 200 && status < 300) {
-            recorder.complete(call, Code.OK_VALUE, null);
+            recorder.complete(call, Code.OK_VALUE, null, response.hasEntity() ? response.getEntity() : null);
             return;
         }
         JsonNode error = response.hasEntity() ? errorBody(response.getEntity()) : null;
