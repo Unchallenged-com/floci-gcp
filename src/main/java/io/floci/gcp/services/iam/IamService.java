@@ -762,17 +762,14 @@ public class IamService {
         return created;
     }
 
-    /** keys.get and keys.list never return a private key, which keys stored by earlier versions still hold. */
+    /**
+     * keys.get and keys.list never return a private key, which keys stored by earlier versions still hold. The copy
+     * goes through JSON so that it keeps every other field, including those added to the key later.
+     */
     private static StoredServiceAccountKey withoutPrivateKey(StoredServiceAccountKey key) {
-        StoredServiceAccountKey copy = new StoredServiceAccountKey();
-        copy.setName(key.getName());
-        copy.setKeyId(key.getKeyId());
-        copy.setKeyAlgorithm(key.getKeyAlgorithm());
-        copy.setKeyOrigin(key.getKeyOrigin());
-        copy.setKeyType(key.getKeyType());
-        copy.setPublicKeyData(key.getPublicKeyData());
-        copy.setValidAfterTime(key.getValidAfterTime());
-        copy.setValidBeforeTime(key.getValidBeforeTime());
+        StoredServiceAccountKey copy = CoreJackson.jsonMapper().convertValue(key, StoredServiceAccountKey.class);
+        copy.setPrivateKeyType(null);
+        copy.setPrivateKeyData(null);
         return copy;
     }
 
