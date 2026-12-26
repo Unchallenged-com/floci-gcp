@@ -82,6 +82,8 @@ public class IamService {
             Pattern.compile("projects/[0-9]+/locations/global/workloadIdentityPools/[^/]+");
 
     private static final String PLATFORM_SIGNING_KEY = "signing-key:platform";
+    // "By default, service account keys never expire" (keys-create-delete); Google then sets this end of time.
+    private static final String NEVER_EXPIRES = "9999-12-31T23:59:59Z";
 
     private final StorageBackend<String, StoredServiceAccount> saStore;
     private final StorageBackend<String, StoredServiceAccountKey> keyStore;
@@ -693,8 +695,7 @@ public class IamService {
         String ownerUniqueId = getServiceAccount(project, email).getUniqueId();
         String keyId = UUID.randomUUID().toString().replace("-", "");
         String name = "projects/" + project + "/serviceAccounts/" + email + "/keys/" + keyId;
-        Instant now = Instant.now();
-        Instant expiry = now.plus(3650, ChronoUnit.DAYS);
+        Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
 
         KeyPair keyPair;
         try {
@@ -721,7 +722,7 @@ public class IamService {
         jsonKey.put("private_key_id", keyId);
         jsonKey.put("private_key", privateKeyPem);
         jsonKey.put("client_email", email);
-        jsonKey.put("client_id", "");
+        jsonKey.put("client_id", ownerUniqueId);
         jsonKey.put("auth_uri", "https://accounts.google.com/o/oauth2/auth");
         jsonKey.put("token_uri", "https://oauth2.googleapis.com/token");
 
@@ -735,30 +736,57 @@ public class IamService {
         StoredServiceAccountKey key = new StoredServiceAccountKey();
         key.setName(name);
         key.setKeyId(keyId);
-        key.setPrivateKeyData(Base64.getEncoder().encodeToString(jsonKeyStr.getBytes(StandardCharsets.UTF_8)));
         key.setPublicKeyData(Base64.getEncoder().encodeToString(publicKeyPem.getBytes(StandardCharsets.UTF_8)));
         key.setValidAfterTime(now.toString());
-        key.setValidBeforeTime(expiry.toString());
+        key.setValidBeforeTime(NEVER_EXPIRES);
+        StoredServiceAccountKey created = withPrivateKey(key,
+                Base64.getEncoder().encodeToString(jsonKeyStr.getBytes(StandardCharsets.UTF_8)));
         return withPolicyLocks(accountPolicyResources(project, email), () -> {
             saStore.get(saKey(project, email))
                     .filter(sa -> ownerUniqueId.equals(sa.getUniqueId()))
                     .orElseThrow(() -> GcpException.notFound("Service account not found: " + email));
             keyStore.put(keyStorageKey(project, email, keyId), key);
             LOG.debugf("createKey project=%s email=%s keyId=%s", project, email, keyId);
-            return key;
+            return created;
         });
+    }
+
+    /**
+     * The key as keys.create answers it: the only response with the private key, which is not stored, since
+     * Google "never retains user-managed private keys".
+     */
+    private static StoredServiceAccountKey withPrivateKey(StoredServiceAccountKey key, String privateKeyData) {
+        StoredServiceAccountKey created = withoutPrivateKey(key);
+        created.setPrivateKeyType("TYPE_GOOGLE_CREDENTIALS_FILE");
+        created.setPrivateKeyData(privateKeyData);
+        return created;
+    }
+
+    /** keys.get and keys.list never return a private key, which keys stored by earlier versions still hold. */
+    private static StoredServiceAccountKey withoutPrivateKey(StoredServiceAccountKey key) {
+        StoredServiceAccountKey copy = new StoredServiceAccountKey();
+        copy.setName(key.getName());
+        copy.setKeyId(key.getKeyId());
+        copy.setKeyAlgorithm(key.getKeyAlgorithm());
+        copy.setKeyOrigin(key.getKeyOrigin());
+        copy.setKeyType(key.getKeyType());
+        copy.setPublicKeyData(key.getPublicKeyData());
+        copy.setValidAfterTime(key.getValidAfterTime());
+        copy.setValidBeforeTime(key.getValidBeforeTime());
+        return copy;
     }
 
     public StoredServiceAccountKey getKey(String project, String emailOrId, String keyId) {
         ServiceAccountRef ref = resolve(project, emailOrId);
         return keyStore.get(keyStorageKey(ref.project(), ref.email(), keyId))
+                .map(IamService::withoutPrivateKey)
                 .orElseThrow(() -> missingKey(project, emailOrId, keyId));
     }
 
     public List<StoredServiceAccountKey> listKeys(String project, String emailOrId) {
         ServiceAccountRef ref = resolve(project, emailOrId);
         String prefix = keyStoragePrefix(ref.project(), ref.email());
-        return keyStore.scan(k -> k.startsWith(prefix));
+        return keyStore.scan(k -> k.startsWith(prefix)).stream().map(IamService::withoutPrivateKey).toList();
     }
 
     /**

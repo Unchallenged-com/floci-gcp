@@ -19,6 +19,7 @@ import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.core.type.TypeReference;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyFactory;
 import java.security.PrivateKey;
@@ -646,6 +647,65 @@ class IamServiceTest {
             restoredAccounts.shutdown();
             restoredKeys.shutdown();
         }
+    }
+
+    // Google "never retains user-managed private keys" (projects.serviceAccounts.keys reference), and an
+    // account's OAuth 2.0 client ID is its unique ID, also for an account saved before it was returned.
+    @Test
+    void persistedAccountsAndKeysKeepTheClientIdAndNoPrivateKeyAcrossARestart(@TempDir Path tempDir) throws Exception {
+        Path accountsPath = tempDir.resolve("iam-service-accounts.json");
+        Path keysPath = tempDir.resolve("iam-sa-keys.json");
+        TypeReference<Map<String, StoredServiceAccount>> accountType = new TypeReference<>() {};
+        TypeReference<Map<String, StoredServiceAccountKey>> keyType = new TypeReference<>() {};
+        HybridStorage<String, StoredServiceAccount> accounts = new HybridStorage<>(
+                accountsPath, accountType, TimeUnit.HOURS.toMillis(1));
+        HybridStorage<String, StoredServiceAccountKey> keys = new HybridStorage<>(
+                keysPath, keyType, TimeUnit.HOURS.toMillis(1));
+        String email = "target@p1.iam.gserviceaccount.com";
+        String uniqueId;
+        try {
+            IamService first = new IamService(accounts, keys, new InMemoryStorage<>());
+            uniqueId = first.createServiceAccount("p1", "target", "", "").getUniqueId();
+            assertNotNull(first.createKey("p1", email).getPrivateKeyData());
+            accounts.flush();
+            keys.flush();
+        } finally {
+            accounts.shutdown();
+            keys.shutdown();
+        }
+        assertFalse(Files.readString(keysPath).contains("privateKeyData"));
+
+        HybridStorage<String, StoredServiceAccount> restoredAccounts = new HybridStorage<>(
+                accountsPath, accountType, TimeUnit.HOURS.toMillis(1));
+        HybridStorage<String, StoredServiceAccountKey> restoredKeys = new HybridStorage<>(
+                keysPath, keyType, TimeUnit.HOURS.toMillis(1));
+        try {
+            restoredAccounts.load();
+            restoredKeys.load();
+            IamService second = new IamService(restoredAccounts, restoredKeys, new InMemoryStorage<>());
+
+            assertEquals(uniqueId, second.getServiceAccount("p1", email).getOauth2ClientId());
+            assertEquals(1, second.listKeys("p1", email).size());
+        } finally {
+            restoredAccounts.shutdown();
+            restoredKeys.shutdown();
+        }
+    }
+
+    @Test
+    void aKeyStoredWithItsPrivateKeyIsReadWithoutIt() {
+        InMemoryStorage<String, StoredServiceAccountKey> keyStore = new InMemoryStorage<>();
+        IamService iam = new IamService(new InMemoryStorage<>(), keyStore, new InMemoryStorage<>());
+        String email = "target@p1.iam.gserviceaccount.com";
+        iam.createServiceAccount("p1", "target", "", "");
+        StoredServiceAccountKey earlier = new StoredServiceAccountKey();
+        earlier.setKeyId("earlier");
+        earlier.setName("projects/p1/serviceAccounts/" + email + "/keys/earlier");
+        earlier.setPrivateKeyData("cHJpdmF0ZQ==");
+        keyStore.put("key:p1:" + email + ":earlier", earlier);
+
+        assertNull(iam.getKey("p1", email, "earlier").getPrivateKeyData());
+        assertNull(iam.listKeys("p1", email).getFirst().getPrivateKeyData());
     }
 
     // Hybrid stores flush on their own schedules: the account store can save the recreated account

@@ -12,6 +12,7 @@ public class StoredServiceAccountKey {
     private String keyAlgorithm = "KEY_ALG_RSA_2048";
     private String keyOrigin = "GOOGLE_PROVIDED";
     private String keyType = "USER_MANAGED";
+    private String privateKeyType;
     private String privateKeyData;
     private String publicKeyData;
     private String validAfterTime;
@@ -33,6 +34,9 @@ public class StoredServiceAccountKey {
 
     public String getKeyType() { return keyType; }
     public void setKeyType(String keyType) { this.keyType = keyType; }
+
+    public String getPrivateKeyType() { return privateKeyType; }
+    public void setPrivateKeyType(String privateKeyType) { this.privateKeyType = privateKeyType; }
 
     public String getPrivateKeyData() { return privateKeyData; }
     public void setPrivateKeyData(String privateKeyData) { this.privateKeyData = privateKeyData; }

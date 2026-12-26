@@ -563,6 +563,10 @@ The owning project is resolved from the account, and resource names in responses
 the real project. As on GCP, a missing account or key addressed through `-` returns
 `403 PERMISSION_DENIED` instead of `404 NOT_FOUND`.
 
+An account's `oauth2ClientId` ("The OAuth 2.0 client ID for the service account",
+[ServiceAccount](https://docs.cloud.google.com/iam/docs/reference/rest/v1/projects.serviceAccounts))
+is its `uniqueId`, as Google returns it.
+
 ### Disabling a service account
 
 `serviceAccounts.disable` and `serviceAccounts.enable` set the account's output-only
@@ -609,6 +613,15 @@ curl -X POST \
 # List keys
 curl http://localhost:4588/v1/projects/floci-local/serviceAccounts/my-sa@floci-local.iam.gserviceaccount.com/keys
 ```
+
+As on GCP, where "service account keys never expire" by default
+([Create and delete service account keys](https://docs.cloud.google.com/iam/docs/keys-create-delete)),
+a key is valid from its creation, in whole seconds, until `9999-12-31T23:59:59Z`. `keys.create` alone
+returns `privateKeyData`, a JSON key file whose `client_id` is the account's OAuth 2.0 client ID, with
+`privateKeyType` `TYPE_GOOGLE_CREDENTIALS_FILE`. The private key is not stored: `keys.get` and `keys.list`
+never return it, as the
+[ServiceAccountKey](https://docs.cloud.google.com/iam/docs/reference/rest/v1/projects.serviceAccounts.keys)
+reference documents, since Google "never retains user-managed private keys".
 
 ## Workload Identity Pools
 

@@ -1,6 +1,7 @@
 package io.floci.gcp.services.iam.model;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 @RegisterForReflection
@@ -43,6 +44,11 @@ public class StoredServiceAccount {
 
     public String getUniqueId() { return uniqueId; }
     public void setUniqueId(String uniqueId) { this.uniqueId = uniqueId; }
+
+    // Google answers a service account's OAuth 2.0 client ID with its unique ID. Derived rather than stored, so
+    // accounts persisted before it was returned carry it too.
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    public String getOauth2ClientId() { return uniqueId; }
 
     public String getEmail() { return email; }
     public void setEmail(String email) { this.email = email; }
