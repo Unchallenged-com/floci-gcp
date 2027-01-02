@@ -4,7 +4,17 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyFactory;
+import java.security.PrivateKey;
+import java.security.PublicKey;
+import java.security.Signature;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
+import java.security.spec.PKCS8EncodedKeySpec;
+import java.security.spec.X509EncodedKeySpec;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.Map;
 
@@ -18,6 +28,7 @@ import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
+import static org.hamcrest.Matchers.startsWith;
 
 @QuarkusTest
 class IamServiceAccountRestIntegrationTest {
@@ -227,5 +238,120 @@ class IamServiceAccountRestIntegrationTest {
                 .body("keys", not(empty()))
                 .body("keys", everyItem(not(hasKey("privateKeyData"))))
                 .body("keys", everyItem(not(hasKey("privateKeyType"))));
+    }
+
+    // Google's key IDs are 40 hexadecimal characters, as in every example of
+    // https://docs.cloud.google.com/iam/docs/keys-list-get ("c97cc34494c07c9b483701f28368f20145b9ef97").
+    // https://docs.cloud.google.com/iam/docs/keys-create-delete shows the key file with
+    // "auth_provider_x509_cert_url": "https://www.googleapis.com/oauth2/v1/certs" and "client_x509_cert_url":
+    // "https://www.googleapis.com/robot/v1/metadata/x509/SERVICE_ACCOUNT_EMAIL", the email URL-encoded in real files.
+    @Test
+    void createdKeyHasAFortyHexIdAndAKeyFileWithGooglesCertificateUrls() {
+        String sa = create("key-file-urls", Map.of());
+
+        JsonPath created = given().contentType("application/json").body(Map.of())
+                .when().post(sa + "/keys")
+                .then().statusCode(200)
+                .body("name", matchesPattern(".*/keys/[0-9a-f]{40}"))
+                .extract().jsonPath();
+
+        String name = created.getString("name");
+        JsonPath keyFile = JsonPath.from(decode(created.getString("privateKeyData")));
+        assertThat(keyFile.getString("private_key_id"), equalTo(name.substring(name.lastIndexOf('/') + 1)));
+        assertThat(keyFile.getString("auth_provider_x509_cert_url"),
+                equalTo("https://www.googleapis.com/oauth2/v1/certs"));
+        assertThat(keyFile.getString("client_x509_cert_url"), equalTo(
+                "https://www.googleapis.com/robot/v1/metadata/x509/key-file-urls%40" + PROJECT + ".iam.gserviceaccount.com"));
+    }
+
+    // https://docs.cloud.google.com/iam/docs/reference/rest/v1/projects.serviceAccounts.keys: publicKeyData is "Only
+    // provided in keys.get responses", and keys.get's publicKeyType defaults to "TYPE_NONE, which means that the
+    // public key is not returned".
+    @Test
+    void publicKeyDataComesOnlyFromGetWithAPublicKeyType() {
+        String sa = create("no-public-data", Map.of());
+        String keyName = given().contentType("application/json").body(Map.of())
+                .when().post(sa + "/keys")
+                .then().statusCode(200)
+                .body("$", not(hasKey("publicKeyData")))
+                .extract().path("name");
+
+        given().when().get(sa + "/keys")
+                .then().statusCode(200)
+                .body("keys", not(empty()))
+                .body("keys", everyItem(not(hasKey("publicKeyData"))));
+        given().when().get("/v1/" + keyName)
+                .then().statusCode(200)
+                .body("$", not(hasKey("publicKeyData")));
+        given().queryParam("publicKeyType", "TYPE_NONE").when().get("/v1/" + keyName)
+                .then().statusCode(200)
+                .body("$", not(hasKey("publicKeyData")));
+    }
+
+    // https://docs.cloud.google.com/iam/docs/keys-list-get: "Use TYPE_X509_PEM_FILE for X.509 PEM format or
+    // TYPE_RAW_PUBLIC_KEY for the raw public key"; its example answers a certificate ("LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0t")
+    // with validBeforeTime "9999-12-31T23:59:59Z", the notAfter RFC 5280 (4.1.2.5) gives a certificate that does not
+    // expire.
+    @Test
+    void getReturnsThePublicKeyAsAnX509CertificateOrARawKey() throws Exception {
+        String sa = create("public-data", Map.of());
+        JsonPath created = given().contentType("application/json").body(Map.of())
+                .when().post(sa + "/keys")
+                .then().statusCode(200)
+                .extract().jsonPath();
+        String keyName = created.getString("name");
+        String privatePem = JsonPath.from(decode(created.getString("privateKeyData"))).getString("private_key");
+        PrivateKey privateKey = KeyFactory.getInstance("RSA").generatePrivate(new PKCS8EncodedKeySpec(pemBody(privatePem)));
+
+        String certificatePem = decode(given().queryParam("publicKeyType", "TYPE_X509_PEM_FILE")
+                .when().get("/v1/" + keyName)
+                .then().statusCode(200)
+                .extract().path("publicKeyData"));
+        assertThat(certificatePem, startsWith("-----BEGIN CERTIFICATE-----\n"));
+        X509Certificate certificate = (X509Certificate) CertificateFactory.getInstance("X.509")
+                .generateCertificate(new ByteArrayInputStream(certificatePem.getBytes(StandardCharsets.US_ASCII)));
+        assertThat(certificate.getNotBefore().toInstant(), equalTo(Instant.parse(created.getString("validAfterTime"))));
+        assertThat(certificate.getNotAfter().toInstant(), equalTo(Instant.parse("9999-12-31T23:59:59Z")));
+        assertThat(pairs(privateKey, certificate.getPublicKey()), equalTo(true));
+
+        String rawPem = decode(given().queryParam("publicKeyType", "TYPE_RAW_PUBLIC_KEY")
+                .when().get("/v1/" + keyName)
+                .then().statusCode(200)
+                .extract().path("publicKeyData"));
+        assertThat(rawPem, startsWith("-----BEGIN PUBLIC KEY-----\n"));
+        PublicKey raw = KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(pemBody(rawPem)));
+        assertThat(raw, equalTo(certificate.getPublicKey()));
+    }
+
+    @Test
+    void getRefusesAnUnknownPublicKeyType() {
+        String sa = create("bad-public-type", Map.of());
+        String keyName = given().contentType("application/json").body(Map.of())
+                .when().post(sa + "/keys")
+                .then().statusCode(200)
+                .extract().path("name");
+
+        given().queryParam("publicKeyType", "TYPE_PEM").when().get("/v1/" + keyName)
+                .then().statusCode(400)
+                .body("error.status", equalTo("INVALID_ARGUMENT"));
+    }
+
+    private static String decode(String base64) {
+        return new String(Base64.getDecoder().decode(base64), StandardCharsets.UTF_8);
+    }
+
+    private static byte[] pemBody(String pem) {
+        return Base64.getMimeDecoder().decode(pem.replaceAll("-----[A-Z ]+-----", ""));
+    }
+
+    private static boolean pairs(PrivateKey privateKey, PublicKey publicKey) throws Exception {
+        byte[] data = "payload".getBytes(StandardCharsets.UTF_8);
+        Signature signer = Signature.getInstance("SHA256withRSA");
+        signer.initSign(privateKey);
+        signer.update(data);
+        Signature verifier = Signature.getInstance("SHA256withRSA");
+        verifier.initVerify(publicKey);
+        verifier.update(data);
+        return verifier.verify(signer.sign());
     }
 }

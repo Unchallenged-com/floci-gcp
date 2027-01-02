@@ -27,10 +27,22 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import org.bouncycastle.asn1.DERUTF8String;
+import org.bouncycastle.asn1.x500.RDN;
+import org.bouncycastle.asn1.x500.X500Name;
+import org.bouncycastle.asn1.x500.style.BCStyle;
+import org.bouncycastle.cert.X509CertificateHolder;
+import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
+import org.bouncycastle.operator.OperatorCreationException;
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.math.BigInteger;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
@@ -40,6 +52,7 @@ import java.security.NoSuchAlgorithmException;
 import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.Signature;
+import java.security.cert.CertificateFactory;
 import java.security.interfaces.RSAPrivateCrtKey;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.RSAPublicKeySpec;
@@ -49,6 +62,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collection;
+import java.util.Date;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -84,6 +98,7 @@ public class IamService {
     private static final String PLATFORM_SIGNING_KEY = "signing-key:platform";
     // "By default, service account keys never expire" (keys-create-delete); Google then sets this end of time.
     private static final String NEVER_EXPIRES = "9999-12-31T23:59:59Z";
+    private static final Set<String> PUBLIC_KEY_TYPES = Set.of("TYPE_NONE", "TYPE_X509_PEM_FILE", "TYPE_RAW_PUBLIC_KEY");
 
     private final StorageBackend<String, StoredServiceAccount> saStore;
     private final StorageBackend<String, StoredServiceAccountKey> keyStore;
@@ -693,7 +708,7 @@ public class IamService {
         String project = ref.project();
         String email = ref.email();
         String ownerUniqueId = getServiceAccount(project, email).getUniqueId();
-        String keyId = UUID.randomUUID().toString().replace("-", "");
+        String keyId = newKeyId();
         String name = "projects/" + project + "/serviceAccounts/" + email + "/keys/" + keyId;
         Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
 
@@ -711,10 +726,7 @@ public class IamService {
                 + Base64.getMimeEncoder(64, new byte[]{'\n'})
                         .encodeToString(keyPair.getPrivate().getEncoded())
                 + "\n-----END PRIVATE KEY-----\n";
-        String publicKeyPem = "-----BEGIN PUBLIC KEY-----\n"
-                + Base64.getMimeEncoder(64, new byte[]{'\n'})
-                        .encodeToString(keyPair.getPublic().getEncoded())
-                + "\n-----END PUBLIC KEY-----\n";
+        String certificatePem = certificatePem(keyPair, email, now);
 
         Map<String, String> jsonKey = new LinkedHashMap<>();
         jsonKey.put("type", "service_account");
@@ -725,6 +737,9 @@ public class IamService {
         jsonKey.put("client_id", ownerUniqueId);
         jsonKey.put("auth_uri", "https://accounts.google.com/o/oauth2/auth");
         jsonKey.put("token_uri", "https://oauth2.googleapis.com/token");
+        jsonKey.put("auth_provider_x509_cert_url", "https://www.googleapis.com/oauth2/v1/certs");
+        jsonKey.put("client_x509_cert_url", "https://www.googleapis.com/robot/v1/metadata/x509/"
+                + URLEncoder.encode(email, StandardCharsets.UTF_8));
 
         String jsonKeyStr;
         try {
@@ -736,7 +751,7 @@ public class IamService {
         StoredServiceAccountKey key = new StoredServiceAccountKey();
         key.setName(name);
         key.setKeyId(keyId);
-        key.setPublicKeyData(Base64.getEncoder().encodeToString(publicKeyPem.getBytes(StandardCharsets.UTF_8)));
+        key.setPublicKeyData(Base64.getEncoder().encodeToString(certificatePem.getBytes(StandardCharsets.UTF_8)));
         key.setValidAfterTime(now.toString());
         key.setValidBeforeTime(NEVER_EXPIRES);
         StoredServiceAccountKey created = withPrivateKey(key,
@@ -756,34 +771,84 @@ public class IamService {
      * Google "never retains user-managed private keys".
      */
     private static StoredServiceAccountKey withPrivateKey(StoredServiceAccountKey key, String privateKeyData) {
-        StoredServiceAccountKey created = withoutPrivateKey(key);
+        StoredServiceAccountKey created = withoutKeyData(key);
         created.setPrivateKeyType("TYPE_GOOGLE_CREDENTIALS_FILE");
         created.setPrivateKeyData(privateKeyData);
         return created;
     }
 
     /**
-     * keys.get and keys.list never return a private key, which keys stored by earlier versions still hold. The copy
+     * The key without its private part, which keys.get and keys.list never return and keys stored by earlier
+     * versions still hold, and without its public part, which only keys.get returns, when asked for it. The copy
      * goes through JSON so that it keeps every other field, including those added to the key later.
      */
-    private static StoredServiceAccountKey withoutPrivateKey(StoredServiceAccountKey key) {
+    private static StoredServiceAccountKey withoutKeyData(StoredServiceAccountKey key) {
         StoredServiceAccountKey copy = CoreJackson.jsonMapper().convertValue(key, StoredServiceAccountKey.class);
         copy.setPrivateKeyType(null);
         copy.setPrivateKeyData(null);
+        copy.setPublicKeyData(null);
         return copy;
     }
 
-    public StoredServiceAccountKey getKey(String project, String emailOrId, String keyId) {
+    /**
+     * keys.get, with the public key in the format {@code publicKeyType} names: none by default, as Google's
+     * {@code TYPE_NONE} "means that the public key is not returned".
+     */
+    public StoredServiceAccountKey getKey(String project, String emailOrId, String keyId, String publicKeyType) {
+        if (publicKeyType != null && !PUBLIC_KEY_TYPES.contains(publicKeyType)) {
+            throw GcpException.invalidArgument("Invalid value at 'public_key_type' "
+                    + "(type.googleapis.com/google.iam.admin.v1.ServiceAccountPublicKeyType), \"" + publicKeyType + "\"");
+        }
         ServiceAccountRef ref = resolve(project, emailOrId);
-        return keyStore.get(keyStorageKey(ref.project(), ref.email(), keyId))
-                .map(IamService::withoutPrivateKey)
+        StoredServiceAccountKey stored = keyStore.get(keyStorageKey(ref.project(), ref.email(), keyId))
                 .orElseThrow(() -> missingKey(project, emailOrId, keyId));
+        StoredServiceAccountKey key = withoutKeyData(stored);
+        if (stored.getPublicKeyData() != null && "TYPE_X509_PEM_FILE".equals(publicKeyType)) {
+            key.setPublicKeyData(stored.getPublicKeyData());
+        } else if (stored.getPublicKeyData() != null && "TYPE_RAW_PUBLIC_KEY".equals(publicKeyType)) {
+            key.setPublicKeyData(Base64.getEncoder().encodeToString(
+                    publicKeyPem(publicKey(stored.getPublicKeyData())).getBytes(StandardCharsets.UTF_8)));
+        }
+        return key;
     }
 
     public List<StoredServiceAccountKey> listKeys(String project, String emailOrId) {
         ServiceAccountRef ref = resolve(project, emailOrId);
         String prefix = keyStoragePrefix(ref.project(), ref.email());
-        return keyStore.scan(k -> k.startsWith(prefix)).stream().map(IamService::withoutPrivateKey).toList();
+        return keyStore.scan(k -> k.startsWith(prefix)).stream().map(IamService::withoutKeyData).toList();
+    }
+
+    /**
+     * The key's X.509 certificate, which Google returns for {@code TYPE_X509_PEM_FILE}. It is valid for as long
+     * as the key: from its creation to
+     * {@code 9999-12-31T23:59:59Z}, the notAfter RFC 5280 (4.1.2.5) gives a certificate that does not expire.
+     */
+    private static String certificatePem(KeyPair keyPair, String email, Instant notBefore) {
+        try {
+            X500Name subject = new X500Name(new RDN[] {new RDN(BCStyle.CN, new DERUTF8String(email))});
+            X509CertificateHolder certificate = new JcaX509v3CertificateBuilder(subject,
+                    new BigInteger(64, ThreadLocalRandom.current()), Date.from(notBefore),
+                    Date.from(Instant.parse(NEVER_EXPIRES)), subject, keyPair.getPublic())
+                    .build(new JcaContentSignerBuilder("SHA256withRSA").build(keyPair.getPrivate()));
+            return "-----BEGIN CERTIFICATE-----\n"
+                    + Base64.getMimeEncoder(64, new byte[]{'\n'}).encodeToString(certificate.getEncoded())
+                    + "\n-----END CERTIFICATE-----\n";
+        } catch (OperatorCreationException | IOException e) {
+            throw GcpException.internal("Key certificate generation failed: " + e.getMessage());
+        }
+    }
+
+    private static String publicKeyPem(PublicKey key) {
+        return "-----BEGIN PUBLIC KEY-----\n"
+                + Base64.getMimeEncoder(64, new byte[]{'\n'}).encodeToString(key.getEncoded())
+                + "\n-----END PUBLIC KEY-----\n";
+    }
+
+    // Google's key IDs are 40 hexadecimal characters, as in every example of keys-list-get.
+    private static String newKeyId() {
+        byte[] keyIdBytes = new byte[20];
+        ThreadLocalRandom.current().nextBytes(keyIdBytes);
+        return HexFormat.of().formatHex(keyIdBytes);
     }
 
     /**
@@ -835,12 +900,17 @@ public class IamService {
         }
     }
 
+    // A key's certificate, or the bare public key that keys stored by earlier versions hold instead.
     private static PublicKey publicKey(String publicKeyData) {
-        String pem = new String(Base64.getDecoder().decode(publicKeyData), StandardCharsets.UTF_8);
-        String body = pem.replace("-----BEGIN PUBLIC KEY-----", "")
-                .replace("-----END PUBLIC KEY-----", "")
-                .replaceAll("\\s", "");
+        byte[] pem = Base64.getDecoder().decode(publicKeyData);
         try {
+            if (new String(pem, StandardCharsets.US_ASCII).startsWith("-----BEGIN CERTIFICATE-----")) {
+                return CertificateFactory.getInstance("X.509").generateCertificate(new ByteArrayInputStream(pem))
+                        .getPublicKey();
+            }
+            String body = new String(pem, StandardCharsets.UTF_8).replace("-----BEGIN PUBLIC KEY-----", "")
+                    .replace("-----END PUBLIC KEY-----", "")
+                    .replaceAll("\\s", "");
             return KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(Base64.getDecoder().decode(body)));
         } catch (GeneralSecurityException e) {
             throw GcpException.internal("Stored service account public key is unreadable: " + e.getMessage());
@@ -981,9 +1051,7 @@ public class IamService {
         }
         generator.initialize(2048);
         KeyPair keyPair = generator.generateKeyPair();
-        byte[] keyIdBytes = new byte[20];
-        ThreadLocalRandom.current().nextBytes(keyIdBytes);
-        return new StoredSigningKey(HexFormat.of().formatHex(keyIdBytes),
+        return new StoredSigningKey(newKeyId(),
                 Base64.getEncoder().encodeToString(keyPair.getPrivate().getEncoded()));
     }
 

@@ -22,11 +22,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyFactory;
+import java.security.KeyPairGenerator;
 import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.Signature;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
@@ -423,7 +425,7 @@ class IamServiceTest {
 
         StoredServiceAccountKey key = service.createKey("-", email);
         assertTrue(key.getName().startsWith("projects/other-proj/serviceAccounts/" + email + "/keys/"));
-        assertEquals(key.getKeyId(), service.getKey("-", email, key.getKeyId()).getKeyId());
+        assertEquals(key.getKeyId(), service.getKey("-", email, key.getKeyId(), null).getKeyId());
         assertEquals(1, service.listKeys("-", email).size());
         assertEquals(1, service.listKeys("other-proj", email).size());
         service.deleteKey("-", email, key.getKeyId());
@@ -526,7 +528,9 @@ class IamServiceTest {
 
         KeyFactory rsa = KeyFactory.getInstance("RSA");
         PrivateKey privateKey = rsa.generatePrivate(new PKCS8EncodedKeySpec(pemBody(privatePem)));
-        String publicPem = new String(Base64.getDecoder().decode(key.getPublicKeyData()), StandardCharsets.UTF_8);
+        String publicPem = new String(Base64.getDecoder().decode(
+                service.getKey("p1", "sa1@p1.iam.gserviceaccount.com", key.getKeyId(), "TYPE_RAW_PUBLIC_KEY")
+                        .getPublicKeyData()), StandardCharsets.UTF_8);
         PublicKey publicKey = rsa.generatePublic(new X509EncodedKeySpec(pemBody(publicPem)));
 
         byte[] data = "payload".getBytes(StandardCharsets.UTF_8);
@@ -567,7 +571,7 @@ class IamServiceTest {
         assertNotEquals(oldUniqueId, newUniqueId);
         assertTrue(service.listKeys("p1", email).isEmpty());
         GcpException error = assertThrows(GcpException.class,
-                () -> service.getKey("p1", email, oldKey.getKeyId()));
+                () -> service.getKey("p1", email, oldKey.getKeyId(), null));
         assertEquals(404, error.getHttpStatus());
     }
 
@@ -604,7 +608,7 @@ class IamServiceTest {
         iam.createServiceAccount("p1", "target", "", "");
 
         assertTrue(iam.listKeys("p1", "target@p1.iam.gserviceaccount.com").isEmpty());
-        assertThrows(GcpException.class, () -> iam.getKey("p1", "target@p1.iam.gserviceaccount.com", "orphan"));
+        assertThrows(GcpException.class, () -> iam.getKey("p1", "target@p1.iam.gserviceaccount.com", "orphan", null));
         assertTrue(keyStore.get("key:p1:other@p1.iam.gserviceaccount.com:unrelated").isPresent());
     }
 
@@ -704,8 +708,34 @@ class IamServiceTest {
         earlier.setPrivateKeyData("cHJpdmF0ZQ==");
         keyStore.put("key:p1:" + email + ":earlier", earlier);
 
-        assertNull(iam.getKey("p1", email, "earlier").getPrivateKeyData());
+        assertNull(iam.getKey("p1", email, "earlier", null).getPrivateKeyData());
         assertNull(iam.listKeys("p1", email).getFirst().getPrivateKeyData());
+    }
+
+    // Keys stored by earlier versions hold a bare public key, not a certificate: it still verifies the key's
+    // assertions, and keys.get returns it for either public key type, as no certificate can be made without the
+    // private key.
+    @Test
+    void aKeyStoredWithABarePublicKeyStillVerifiesAndIsReturnedAsStored() throws Exception {
+        InMemoryStorage<String, StoredServiceAccountKey> keyStore = new InMemoryStorage<>();
+        IamService iam = new IamService(new InMemoryStorage<>(), keyStore, new InMemoryStorage<>());
+        String email = "target@p1.iam.gserviceaccount.com";
+        iam.createServiceAccount("p1", "target", "", "");
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+        generator.initialize(2048);
+        PublicKey publicKey = generator.generateKeyPair().getPublic();
+        String publicPem = "-----BEGIN PUBLIC KEY-----\n"
+                + Base64.getMimeEncoder(64, new byte[]{'\n'}).encodeToString(publicKey.getEncoded())
+                + "\n-----END PUBLIC KEY-----\n";
+        StoredServiceAccountKey earlier = new StoredServiceAccountKey();
+        earlier.setKeyId("earlier");
+        earlier.setName("projects/p1/serviceAccounts/" + email + "/keys/earlier");
+        earlier.setPublicKeyData(Base64.getEncoder().encodeToString(publicPem.getBytes(StandardCharsets.UTF_8)));
+        keyStore.put("key:p1:" + email + ":earlier", earlier);
+
+        assertEquals(publicKey, iam.publicKeys(email, Instant.now()).orElseThrow().keys().get("earlier"));
+        assertEquals(earlier.getPublicKeyData(), iam.getKey("p1", email, "earlier", "TYPE_X509_PEM_FILE").getPublicKeyData());
+        assertEquals(earlier.getPublicKeyData(), iam.getKey("p1", email, "earlier", "TYPE_RAW_PUBLIC_KEY").getPublicKeyData());
     }
 
     // Hybrid stores flush on their own schedules: the account store can save the recreated account

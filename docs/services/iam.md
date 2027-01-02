@@ -623,6 +623,14 @@ never return it, as the
 [ServiceAccountKey](https://docs.cloud.google.com/iam/docs/reference/rest/v1/projects.serviceAccounts.keys)
 reference documents, since Google "never retains user-managed private keys".
 
+Key IDs are 40 hexadecimal characters, as Google's are. The key file also carries `auth_provider_x509_cert_url` and
+`client_x509_cert_url`, Google's certificate URLs, as in Google's key files. As on GCP, `publicKeyData` is "Only provided in
+`keys.get` responses", and only with `publicKeyType`, whose default `TYPE_NONE` "means that the public key is not
+returned": `TYPE_X509_PEM_FILE` returns the key's self-signed X.509 certificate, valid from the key's creation to
+`9999-12-31T23:59:59Z`, and `TYPE_RAW_PUBLIC_KEY` its public key as a `PUBLIC KEY` PEM
+([List and get service account keys](https://docs.cloud.google.com/iam/docs/keys-list-get)). A key stored by an
+earlier version has no certificate, and returns its public key for either type.
+
 ## Workload Identity Pools
 
 `projects.locations.workloadIdentityPools` and their `providers` are served under

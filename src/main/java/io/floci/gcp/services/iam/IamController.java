@@ -156,7 +156,8 @@ public class IamController {
     @Path(SERVICE_ACCOUNT_PATHS)
     public Response get(@PathParam("rest") String rest,
             @QueryParam("pageSize") @DefaultValue("0") int pageSize,
-            @QueryParam("pageToken") String pageToken) {
+            @QueryParam("pageToken") String pageToken,
+            @QueryParam("publicKeyType") String publicKeyType) {
         IamPath p = parsePath(rest);
         LOG.debugf("IAM GET %s project=%s id=%s", rest, p.project(), p.identifier());
 
@@ -187,7 +188,7 @@ public class IamController {
             return Response.ok(resp).build();
         }
         if (ksp.keyId() != null) {
-            return Response.ok(service.getKey(p.project(), ksp.email(), ksp.keyId())).build();
+            return Response.ok(service.getKey(p.project(), ksp.email(), ksp.keyId(), publicKeyType)).build();
         }
 
         return Response.ok(service.getServiceAccount(p.project(), p.identifier())).build();
